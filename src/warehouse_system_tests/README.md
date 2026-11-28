@@ -601,15 +601,17 @@ a goal runs. Each hold over 2 s is listed with:
 - where the robot stood, from ground truth, and how far it moved during the hold;
 - the command that was held (its range and median) and the **velocity band** that command
   selects, from the bands in `results.json`: the monitor picks the field from the command it
-  receives, not from how fast the robot moves;
+  receives, not from how fast the robot moves. A bag recorded by hand has no `results.json`, so
+  its lines say `band bands unknown`; look the command up in the bands of `nav2_params.yaml`;
 - the monitor's state from `collision_monitor_state`. The monitor publishes it only when it
   changes, so the state shown is that of the last message before the hold, and `unknown` before
   the first message of the bag.
 
 So a hold of 20 s at an aisle mouth with the command held at 0.6 m/s in band `fast` and the state
-`STOP 'velocity_fields'` says: the smoother kept asking for 0.6 m/s while the robot stood, so the
-monitor kept checking the large `fast` field, which reaches the shelves, and kept the robot
-standing. That is the stall S3a found, and what the next step fixes.
+`STOP 'velocity_fields'` says: the controller kept asking for 0.6 m/s while the robot stood and
+the velocity smoother passed that on, so the monitor kept checking the large `fast` field, which
+reaches the shelves, and kept the robot standing. That is the stall S3a found; the stall fix
+([below](#measured-after-the-stall-fix)) removed it from goals 1-20 of the goal set.
 
 **The plot** (`--plot OUT.png`): on the left, the SLAM map from above with the keepout zones, the
 ground-truth path while goals ran, the goals (a green dot for one that succeeded, a red cross for
@@ -640,8 +642,10 @@ the robot at its spawn, the performance power profile, nothing else running; the
   `fast`, while the robot stood, and the monitor reported `STOP 'velocity_fields'`; after the
   first second it sent nothing, so the base logged a timeout every second (counted apart, not
   judged). Goals 3 and 5 took 49.7 s and 76.5 s, with 3 and 5 recoveries, six progress-checker
-  failures and one spin between them. The next step fixes these holds, judged against these
-  numbers.
+  failures and one spin between them. The places vary between runs: the stage's second run, the
+  same day, held the robot for 51.9 s of 270.9 s (19 %), 19.4 s at the north mouth of aisle 3
+  (x 8.24, y 10.92) in goal 3 and 30.2 s at x 10.62, y 8.74 in goal 10, but only 0.3 s in
+  goal 5. These two runs are the "before" of the stall fix ([below](#measured-after-the-stall-fix)).
 - **Zones** (information): no keepout entry, the nearest pass 1.09 m from a dock bar's box; the
   robot drove through the staff crossing (cap 0.3 m/s) and four pick-aisle segments (0.5 m/s) at
   up to 1.0 m/s, since no speed filter exists yet.
@@ -650,3 +654,89 @@ the robot at its spawn, the performance power profile, nothing else running; the
 with `rosbag2_py`, using no code of this package, gave the same success count, the same held
 command age (p99.9 and maximum), goal 5's end error (0.053 m) and goal 5's hold (41.2 s at the
 same place).
+
+### Measured after the stall fix
+
+The stall fix (2026-11-17) changed three values of Regulated Pure Pursuit in `nav2_params.yaml`:
+curves tighter than 1.25 m and the stretches within 0.7 m of an obstacle are now driven at
+0.5 m/s or less, so the `fast` field no longer holds the robot at aisle mouths and row ends
+([`warehouse_navigation` README](../warehouse_navigation/README.md#the-safety-fields)). The
+safety fields, the rest of the collision monitor and the velocity smoother stayed as they were.
+The owner set what counts as done: three runs of goals 1-20, each from a fresh launch with the
+robot at its spawn, every goal reached, no monitor hold longer than 2 s, and the six checks
+passing. The values were chosen on goals 1-10. Goals 11-20 were first driven in these three
+runs, so they show whether the values carry over to goals that played no part in choosing them.
+
+The runs, on 2026-11-17 between 12:04 and 12:31: the launch of stage S2a (`navigation:=true`,
+1 ms step, no windows), the robot at its spawn, the performance power profile, on mains,
+nothing else running; then `nav_benchmark --goals 20` and `evaluate_navigation`.
+
+| Run | Goals reached | Longest hold | All holds | Goals 1-10 | Goals 11-20 | RTF (mean) | CPU package |
+|---|---|---|---|---|---|---|---|
+| 1 | 20 of 20 | 0.8 s | 1.2 s | 235.5 s | 206.8 s | 0.999 | 88 °C mean, 93 °C max |
+| 2 | 20 of 20 | 0.7 s | 1.1 s | 234.7 s | 209.1 s | 0.999 | 89 °C mean, 93 °C max |
+| 3 | 20 of 20 | 0.6 s | 1.6 s | 237.8 s | 214.0 s | 1.000 | 89 °C mean, 95 °C max |
+
+A repeat on 2026-11-28, three more runs set up the same way, gave the same picture: 20 of 20
+each, the longest hold 0.6-0.8 s, 6 of 6 checks, goals 1-10 in 234.9-238.4 s, RTF 0.990-1.000.
+
+- **Checks:** `6 of 6 navigation checks pass` in each run: held command age p99.9 0.081 s and at
+  most 0.083 s, no base timeout while moving, no suspend. No goal needed a recovery. By ground
+  truth the robot ended 0.057-0.067 m from its goals on average, at most 0.135-0.153 m (the goal
+  checker judges AMCL's estimate against 0.10 m).
+- **Holds:** 3-5 per run, none over 0.8 s: on the last metre to goals 10, 12, 16 and 19, which
+  stand 0.58-0.80 m from the nearest obstacle in the map, and once in passing (goal 14, run 3).
+- **Goals 1-10, before and after:** the two S3b runs ([above](#measured-the-baseline-of-goals-1-10))
+  took 283.4 s and 270.9 s, and the monitor held the robot for 62.0 s and 51.9 s of that (22 %
+  and 19 %), up to 41.2 s at once. After the fix they took 234.7-237.8 s with 0.6-0.8 s of
+  holds: 33-49 s less. Where nothing stalled the fix costs time, because curves and the
+  stretches near shelves are driven slower: the seven goals that stalled in neither S3b run
+  (1, 2, 4 and 6-9) took 140.2-140.7 s against 135.2-135.9 s (+3-4 %); goal 5 took 34.2-35.3 s
+  against 30.5 s in the S3b run where it did not stall, goal 10 27.1-27.7 s against 22.0 s.
+- **Goals 11-20:** 206.8-214.0 s, with 0.4-1.0 s of holds per run, none over 0.4 s. S3b did not
+  drive them, so there is no "before".
+- **Tried first,** each in one run of goals 1-10: a 2.0 m curve radius with RPP's slow-down
+  for the goal over 1.0 m instead of 0.6 m (291.9 s, a hold of 20.7 s); the velocity smoother
+  in closed loop (329.2 s and no hold over 0.5 s, but the robot accelerated at 0.15 m/s², braked
+  at 0.30 m/s² and overshot goals by up to 0.73 m); a 2.0 m radius with the cost scaling
+  (233.8 s, holds up to 1.2 s); the final values (235.7 s, one hold of 0.7 s).
+- **A void run:** before the three runs, goals 1-10 were driven once more from the committed
+  file. The first attempt does not count: at 11:56:58 the laptop's Wi-Fi switched networks, and
+  4 s later Nav2's lifecycle manager reported no heartbeat from the collision monitor for 4 s
+  and shut Nav2 down (goal 6 aborted, goals 7-10 rejected; goals 1-5 had no hold). The repeat
+  passed: 10 of 10, 238.3 s, the longest hold 0.7 s, 6 of 6 checks.
+
+**Open point: `drop_pack_1`.** The acceptance covers goals 1-20. The drive S3a found first,
+`--to pick_1_01` then `--to drop_pack_1`, still stalls at the packing counter. In three drives
+after the fix (two on 2026-11-17 under the performance profile, one on 2026-11-28 under the
+power-saver profile at an RTF of about 0.85) the robot reached the drop pose each time, after
+55.8 s, 110.0 s and 57.1 s with 5, 11 and 5 recoveries, but the monitor held it for 39.3 s,
+86.3 s and 40.4 s of that, up to 19.4 s at once. A fourth drive, on 2026-11-28 under the
+performance profile, took 123.1 s, held for 97.5 s, up to 10.0 s at once, all at the goal. The robot comes in at an angle, heading -0.5 to
+-0.7 rad, towards the counter, and stops in two ways:
+
+- On the way in, 0.69-1.06 m from the counter face, with the command at 0.32-0.94 m/s. Further
+  than 0.7 m from an obstacle the costmap under the robot shows nothing, so RPP slows down only
+  for the goal, over its last 0.6 m, and at this heading the `fast` field reaches 0.99-1.08 m
+  towards the counter. Closer in, that slow-down brings the command into band `aisle`, whose
+  field reaches 0.72-0.77 m. Once the robot stands, RPP keeps asking for the same speed, as at
+  the aisle mouths before the fix: the longest such hold lasted 19.4 s.
+- At the goal, 0.09-0.18 m short of it by ground truth. The goal checker wants 0.10 m by AMCL's
+  estimate, which put the robot 0.13-0.15 m away in the third drive, so RPP still drives, at
+  0.05-0.13 m/s (band `slow`). At this heading the corner of the `slow` field reaches 0.4-3.4 cm
+  past the counter face, and the scan put 6-9 points of the face inside it (the monitor stops
+  at 4). Each such hold ends when the progress checker gives up after 10 s; the robot then
+  creeps a few millimetres per try until AMCL puts it within 0.10 m, turns to the drop pose's
+  heading and arrives.
+
+The drop pose stands side-on to the counter, 0.60 m from its face (`warehouse_layout`'s
+`layout.yaml`). Arriving side-on, the fields reach 0.42-0.55 m towards the counter and stay
+clear: S3a's drive from the spawn, along the counter, stopped for 0.6 s in all. Speed settings
+alone could remove these holds only by slowing the end of every goal: RPP's slow-down for the
+goal over about 1.7-2.0 m instead of 0.6 m (`approach_velocity_scaling_dist`), an estimated
+4-8 s more per goal, with the last centimetres at exactly 0.05 m/s, the top of band `rotate`.
+The fix does not do that. What would work, each the owner's decision: an approach that ends
+side-on (a staging pose before the drop pose); fields that follow the swept outline instead of
+a rectangle round it (at this heading the `slow` band's swept outline with its 5 cm margin
+reaches 0.52 m towards the counter, its rectangle 0.66 m); or a drop pose at least 0.72 m from
+the face, which keeps the `slow` field clear at any heading, though not the faster ones.

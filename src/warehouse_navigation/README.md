@@ -318,12 +318,31 @@ costmaps, turn 90° in place, wait 5 s. After 6 failed rounds the goal fails.
 
 The collision monitor has a stop field for each band of commanded speed (`velocity_fields` in
 `config/nav2_params.yaml`): `rotate` (standing or turning in place), `reverse`, `slow` (up to
-0.3 m/s), `aisle` (up to 0.5 m/s), `fast` (up to 1.0 m/s) and `catch_all`. Each is the footprint
-swept from the moment an obstacle appears until the robot stands, for a reaction time of 0.25 s
-and the base's braking at 1.5 m/s², plus 5 cm (plan §3.4; the file's comments give each band's
-numbers). The monitor uses the first band that contains the command, so `rotate` comes first and
+0.3 m/s), `aisle` (up to 0.5 m/s), `fast` (up to 1.0 m/s) and `catch_all`. Each, except the
+round `rotate`, is a rectangle round the footprint swept from the moment an obstacle appears
+until the robot stands, for a reaction time of 0.25 s and the base's braking at 1.5 m/s²,
+plus 5 cm (plan §3.4; the file's comments give each band's numbers). The rectangle's corners
+reach further than the sweep itself: the `slow` field's front corners lie 0.69 m from the
+centre, while its swept outline with the 5 cm reaches 0.55 m at most, in any direction. The
+monitor uses the first band that contains the command, so `rotate` comes first and
 `catch_all` last. Until stage S7 adds the corner lidars, the puck's `scan` is its only source, and
 a scan older than 0.5 s stops the robot. The active field is published on `/robot1/velocity_fields`.
+
+The monitor picks the field from the command it receives, not from how fast the robot moves.
+Before the stall fix (2026-11-17), the `fast` field, which reaches 1.0 m ahead and 0.55 m to
+each side, stopped the robot in turns at aisle mouths and near row ends. Standing there, RPP
+kept asking for 0.5-0.9 m/s, and the velocity smoother, which ramps from its own last command
+(`feedback: OPEN_LOOP`), passed that on. The monitor kept checking the `fast` field, and the
+robot stood until the progress checker gave up, for up to 41 s. So Regulated Pure Pursuit now
+asks for 0.5 m/s or less (band `aisle`) in those two places: in every curve tighter than 1.25 m
+(`regulated_linear_scaling_min_radius: 2.5`; curves of 0.625-1.25 m turn at 0.4 rad/s, tighter
+ones are driven at RPP's floor of 0.25 m/s) and within 0.7 m of an obstacle
+(`cost_scaling_dist: 0.7`, `cost_scaling_gain: 0.5`; RPP sees an obstacle only through the cost
+under the robot, which is 0 beyond the inflation radius of 0.70 m). It does not cover a straight
+approach that heads at a wall at an angle from further away: on the way to `drop_pack_1` the
+robot still stands at the packing counter for up to 19 s at a time. The numbers before and
+after, and that open point, are in the
+[`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-after-the-stall-fix).
 
 ### See it
 
@@ -499,7 +518,7 @@ ros2 topic list | grep -xE '/(scan|odom|speed_limit|robot1/map|local_costmap/pub
 
 ```bash
 P /robot1/velocity_smoother max_velocity min_velocity max_accel max_decel smoothing_frequency velocity_timeout stamp_smoothed_velocity_with_smoothing_time feedback
-P /robot1/controller_server controller_frequency speed_limit_topic FollowPath.desired_linear_vel FollowPath.rotate_to_heading_angular_vel FollowPath.max_angular_accel FollowPath.allow_reversing FollowPath.use_rotate_to_heading FollowPath.inflation_cost_scaling_factor goal_checker.xy_goal_tolerance
+P /robot1/controller_server controller_frequency speed_limit_topic FollowPath.desired_linear_vel FollowPath.rotate_to_heading_angular_vel FollowPath.max_angular_accel FollowPath.allow_reversing FollowPath.use_rotate_to_heading FollowPath.inflation_cost_scaling_factor FollowPath.cost_scaling_dist FollowPath.cost_scaling_gain FollowPath.regulated_linear_scaling_min_radius goal_checker.xy_goal_tolerance
 P /robot1/behavior_server cycle_frequency behavior_plugins
 for c in local global; do P /robot1/${c}_costmap/${c}_costmap inflation_layer.inflation_radius inflation_layer.cost_scaling_factor; done
 P /robot1/route_server operations
@@ -510,7 +529,9 @@ The values of `config/nav2_params.yaml`, in the order asked:
 
 - velocity smoother: `[1.0, 0.0, 1.0]`, `[0.0, 0.0, -1.0]`, `[0.5, 0.0, 2.5]`,
   `[-1.0, 0.0, -2.5]`, `20.0`, `0.2`, `True`, `OPEN_LOOP`
-- controller server: `20.0`, `speed_limit`, `1.0`, `1.0`, `2.5`, `False`, `False`, `3.0`, `0.1`
+- controller server: `20.0`, `speed_limit`, `1.0`, `1.0`, `2.5`, `False`, `False`, `3.0`, `0.7`,
+  `0.5`, `2.5`, `0.1`. `0.6`, `1.0` and `0.9` for the three after `3.0` are Nav2's defaults:
+  the controller runs without the stall fix ([The safety fields](#the-safety-fields)).
 - behavior server: `20.0`, `['spin', 'wait']`
 - each costmap: `0.7`, `3.0`
 - route server: `['ReroutingService']`. Its default list also has `AdjustSpeedLimit`, which
@@ -547,7 +568,11 @@ relative on purpose: the monitor is a server node in `/robot1`.
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
 local costmap section misspells `footprint_padding` (`params_file:=` the copy), H2 printed
-`0.009999999776482582` for the local costmap and `0.04` for the global one.
+`0.009999999776482582` for the local costmap and `0.04` for the global one. On 2026-11-17, after
+the stall fix, H5 printed the values above in two runs, the stall fix's `0.7`, `0.5` and `2.5`
+included. Right after the launch, a `ros2 param get` on the velocity smoother sometimes answers
+`Node not found` or times out waiting for the node's parameter services (once in the first run,
+twice in the second); each of those keys printed the stated value in the other run.
 
 ### Things that look wrong but are not
 
