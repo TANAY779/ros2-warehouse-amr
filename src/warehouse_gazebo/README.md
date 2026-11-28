@@ -108,8 +108,9 @@ Gazebo moves the world forward in fixed steps of `<max_step_size>`: 1 ms in both
 every step it publishes `/clock`, so at 1 ms every node on sim time receives 1000 clock messages
 a second, whether it needs them or not: an idle C++ node pays 0.045 of a core for that, a Python
 node 0.27 (`docs/research/PC_ASSESSMENT.md`, section 5.4). A larger step means fewer steps and
-fewer clock messages, but coarser physics. Phase 3 measures whether the robot still drives,
-localizes and navigates as well at 2 or 5 ms (plan stage S4); the world files keep 1 ms until then.
+fewer clock messages, but coarser physics. Plan stage S4 measured whether the robot still drives,
+localizes and navigates as well at 2 or 5 ms. It navigates as well, but its odometry does not, so
+the world files keep 1 ms ([below](#stage-s4-1-2-and-5-ms-compared)).
 
 `physics_step:=0.001`, `0.002` or `0.005` (seconds) runs one launch with that step: the world
 file is copied, with the new `<max_step_size>` and its physics profile renamed (`2ms`), into the
@@ -132,9 +133,10 @@ multiple of all three. 2.5 ms and 10 ms divide 10 ms too, but Phase 3 compares o
 [ERROR] [launch]: Caught exception in launch (see debug for traceback): physics_step:=0.004 is refused. Use 0.001, 0.002 or 0.005 (seconds): these divide the 10 ms period of the controller manager and the IMU, so every control cycle and every IMU sample falls on a physics step (10 ms would be 2.5 steps of 4 ms). Leave physics_step empty to keep the step in the world file.
 ```
 
-**Measured** on 2026-11-13 with `warehouse_system_tests`' `measure_load`: the robot standing in
-the warehouse, headless, 60 s per step, on mains with the balanced power profile. The step is what
-Gazebo reported (the change of sim time over the change of its iteration count):
+**Measured standing still** (stage S1) on 2026-11-13 with `warehouse_system_tests`'
+`measure_load`: the robot standing in the warehouse, headless, 60 s per step, on mains with the
+balanced power profile. The step is what Gazebo reported (the change of sim time over the change
+of its iteration count):
 
 | `physics_step` | Step measured | RTF mean / worst 10 s | Gazebo server (cores) | Everything the launch runs (cores) |
 |---|---|---|---|---|
@@ -155,6 +157,111 @@ ros2 launch warehouse_bringup sim.launch.py world:=warehouse headless:=true phys
 # in a second terminal, after the robot has spawned:
 ros2 run warehouse_system_tests measure_load --world warehouse --duration 30   # "physics step 5.000 ms"
 ```
+
+### Stage S4: 1, 2 and 5 ms compared
+
+Stage S4 of the Phase 3 plan chose the step by a rule written down before the runs (plan question
+Q5 (a), decision P3-D23): adopt the largest step, 5 ms first and then 2 ms, at which
+
+- odometry stays under 1 % on every straight of 10 m or more and under 2 % on every turn in place
+  of 80° or more, on each of three drives, for the wheels and for the EKF (`evaluate_localization
+  --odometry`);
+- the IMU's σ stays within ±20 % of `robot.yaml` on every axis;
+- AMCL passes against 1 ms: every drive converges within 2 m and then stays under 0.10 m, and the
+  95th percentile of the three drives' errors, pooled, is at most 0.01 m above 1 ms's;
+- at least as many of goals 1-20 of the frozen goal set succeed as at 1 ms, minus one;
+- the real-time factor is at least 0.99.
+
+**The runs**, on 2026-11-28 and just after midnight, each from a fresh launch with
+`physics_step:=` set (1 ms as well), headless, with the robot at its spawn, the laptop on mains
+with the performance power profile and nothing else running, under `systemd-inhibit`:
+
+- per step, three drives of Phase 2's acceptance route: `localization:=amcl`, then
+  `drive_route --route survey --speed 0.5 --settle 30 --initial-pose-offset 0.3 -0.3 8`, recorded
+  in sim time without `/clock` and scans, then `evaluate_localization --odometry`;
+- per step, one navigation run: `navigation:=true`, then `nav_benchmark --goals 20` and
+  `evaluate_navigation`;
+- `measure_load` through every run. Each run reported exactly the step it was given.
+
+Four drives did not count and were driven again: in one, `measure_load` never started (a mistake
+in the script that ran the drives); in two, Gazebo was stopped from outside, by another simulation
+started on the laptop; in one, other programs took up to 8.9 cores for a minute.
+
+| | 1 ms | 2 ms | 5 ms |
+|---|---|---|---|
+| Odometry, worst drive: wheels, straights / turns | 0.004 % / 0.012 % | 0.010 % / 0.013 % | 0.025 % / 0.040 % |
+| Odometry, worst drive: EKF, straights / turns | 0.249 % / 0.191 % | 1.429 % / 0.154 % | 13.243 % / 0.128 % |
+| IMU σ against `robot.yaml`, every axis of every drive | 0.98-1.02 | 0.98-1.03 | 0.98-1.03 |
+| AMCL: convergence, worst drive | 1.58 m | 132.3 m (the others 0.73 and 1.18 m) | none within 2 m: four never converged, one after 170.5 m |
+| AMCL: largest error after convergence, per drive | 0.073, 0.083, 0.066 m | 0.087, 0.111 (after the first 2 m), 0.086 m | none converged; after the first 2 m: 0.76, 0.93, 1.24, 1.10, 1.27 m |
+| AMCL: 95th percentile of the drives' errors, pooled | 0.053 m | 0.054 m (one drive after the first 2 m) | 0.845 m (after the first 2 m) |
+| Goals 1-20: succeeded / mean time / `Start occupied` | 20 of 20 / 22.3 s / 0 | 20 of 20 / 22.4 s / 0 | 20 of 20 / 22.5 s / 0 |
+| Goals 1-20: end error by ground truth, mean / largest | 0.060 / 0.150 m | 0.060 / 0.150 m | 0.133 / 0.315 m |
+| Held command age p99.9 / max | 0.081 / 0.082 s | 0.082 / 0.082 s | 0.080 / 0.085 s |
+| RTF mean (worst 10 s), lowest run | 1.000 (0.994) | 1.000 (0.990) | 1.000 (0.999) |
+| Cores with Nav2 (goals 1-20): Gazebo / `nav2_container` / run | 1.02 / 1.03 / 2.96 | 0.59 / 0.62 / 1.77 | 0.41 / 0.47 / 1.28 |
+| Cores on the drives (mean): Gazebo / run | 0.84 / 1.90 | 0.56 / 1.24 | 0.37 / 0.76 |
+
+The navigation runs judge goals as Nav2 does, by AMCL's estimate; the end error is ground truth's
+distance from the goal pose. "Run" is everything the launch and the tools ran (`measure_load`'s
+run total). MPPI, an optional part of the stage, was not run.
+
+**The decision: the world files keep 1 ms.**
+
+| The rule, in its order | 5 ms | 2 ms |
+|---|---|---|
+| Odometry, every drive | fails: the EKF's worst straight was 10.8-13.2 % in each of the five drives | fails: the EKF's worst straight was 1.075 % and 1.429 % in two of the three drives (0.515 % in the third) |
+| IMU σ | passes | passes |
+| AMCL against 1 ms | fails: no drive converged within 2 m | fails: in one drive the error rose to 0.111 m after it had converged, so by the rule it converged only after 132.3 m (pooled p95 0.054 m against 0.053 m) |
+| Goals 1-20, at least 19 | passes: 20 | passes: 20 |
+| RTF at least 0.99 | passes: 1.000 | passes: 1.000 |
+
+Neither larger step passes, so 1 ms stays and Phase 9 starts from this table. At 5 ms Nav2 still
+reached all twenty goals by its own judgement, but by ground truth it stopped up to 0.315 m from
+them, against 0.150 m at 1 ms: it judges with AMCL's estimate, and AMCL was off, by up to
+0.211 m during the goals and by more than 0.10 m for 13 % of its poses (at most 0.083 m at 1 ms
+and 0.081 m at 2 ms). No goal failed at 5 ms, so the plan's look at each failed goal had nothing
+to examine.
+
+The repeat rule added two drives at 5 ms, where the largest errors of the first three drives lay
+0.48 m apart; at 1 and 2 ms they lay 0.017 m and 0.025 m apart, within the rule's 0.03 m. The
+2 ms drive whose AMCL error rose again had short bursts of load from other programs (up to
+4.2 cores for a few seconds, the RTF at least 0.990 over every 10 s). It counts, and the decision
+does not rest on it: the first 2 ms drive, without such bursts, failed on odometry as well. The
+1 ms numbers agree with earlier runs at 1 ms: the stall fix's six runs of goals 1-20 (20 of 20
+each, held command age p99.9 0.081 s, RTF 0.990-1.000) and Phase 2's two AMCL acceptance drives
+(converged after 0.78 and 1.22 m, then at most 0.092 and 0.090 m off).
+
+**Why the odometry fails: the controllers' update stamps.** Gazebo runs the controller manager
+(inside `gz_ros2_control`) every 10 ms of physics, but the stamp each update gets comes from the
+controller manager's ROS clock, which follows `/clock` and so can be one physics step off (Phase 1
+report, "What the numbers say"). The IMU messages carry those stamps (`imu_sensor_broadcaster`
+publishes at every update), so the intervals between them show it, measured on the drives above:
+
+| Step | Update intervals of exactly 10 ms | The others | Speed read too high: expected / measured |
+|---|---|---|---|
+| 1 ms | 90-94 % | 9 or 11 ms | +0.06 to +0.10 % / +0.07 to +0.14 % |
+| 2 ms | 70-88 % | 8 or 12 ms | +0.50 to +1.27 % / +0.33 to +1.14 % |
+| 5 ms | 61-71 % | 5 or 15 ms | +9.8 to +13.1 % / +10.3 to +12.5 % |
+
+`diff_drive_controller` computes its speed as the wheels' travel in one update, always 10 ms of
+physics, divided by the stamp interval, so an interval one step short reads high by more than one
+a step long reads low: at 5 ms a 5 ms interval doubles the speed, a 15 ms one takes off a third.
+"Expected" is that average, mean(10 ms / interval) - 1; "measured" is the forward speed on
+`odom/wheel` against ground truth while the robot cruised at 0.5 m/s. The wheel odometry's own pose
+adds up wheel positions and stays within 0.04 %; the EKF integrates the speed, so its
+straights come out long by about as much, and AMCL, which moves its particles by the EKF's motion
+and is tuned for odometry that drifts 0.03 % (`alpha1`-`alpha4` 0.02, `warehouse_navigation`
+README), cannot follow 11 %. The physics itself is not the problem: wheel odometry, the IMU and
+the goals pass at every step.
+
+**What a larger step would need.** A speed that does not depend on those stamps. Candidates, not
+tried: `diff_drive_controller` with `position_feedback: false` (speed from the wheels' velocities,
+not from their travel over the stamp interval), or the EKF fusing the wheel odometry's pose
+instead of its speed. After such a change the same runs can decide again, for example before
+Phase 9. What is at stake, from the runs above: with Nav2, 1.28 cores for everything at 5 ms and
+1.77 at 2 ms, against 2.96 at 1 ms; on the drives, `drive_route`, a Python node on sim time that
+receives every `/clock` message, cost 0.11 cores at 5 ms, 0.22 at 2 ms and 0.40 at 1 ms.
 
 ## Checking a change
 

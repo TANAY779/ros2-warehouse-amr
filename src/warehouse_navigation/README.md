@@ -44,6 +44,10 @@ true 1.000 m/s): the controller manager's update stamps jitter between 9 and 11 
 controller computes speed as position change / stamp interval. Each update covers 10 ms of
 physics, so a 9 ms interval reads 11 % high and an 11 ms one only 9 % low: the jitter pushes
 the average up. The controller's own pose integrates the wheel positions and is unaffected.
+The stamps jitter by one physics step, so a larger step makes this worse: with 2 ms steps the
+reported speed read 0.33-1.14 % high and with 5 ms steps 10.3-12.5 %, and the EKF's straights
+failed Phase 1's 1 % limit, which is why the world files keep 1 ms (stage S4,
+[warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared)).
 Removing the IMU does not change the error. On mock hardware the EKF ends close to the wheel
 odometry once the robot stops: 0.01-15 mm apart after eight short drives of 0.3-0.7 m.
 

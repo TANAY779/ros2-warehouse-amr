@@ -226,6 +226,17 @@ longest straight is 8.7 m, so on a smoke bag the two straight checks fail with "
 10 m or more in the bag" (measured 2026-11-13: 10 motions listed, the three 90° corners judged,
 wheel at most 0.009 % and EKF at most 0.079 %).
 
+**At larger physics steps the EKF's straights fail** (stage S4, 2026-11-28 and 29, three survey
+drives per step, five at 5 ms): the wheel odometry stayed within 0.04 % at 1, 2 and 5 ms, but
+the EKF's worst straight per drive was 0.23-0.25 % at 1 ms, 0.52-1.43 % at 2 ms and 10.8-13.2 %
+at 5 ms.
+The speed `diff_drive_controller` reports, which the EKF integrates, reads high when the
+controller's update stamps fall a physics step early or late, and that happens more often, and
+by more, the larger the step. This is why the world files keep 1 ms
+([warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared)). Judge
+odometry on survey drives: on a `nav_benchmark` bag, where the robot follows Nav2's paths at up to
+1.0 m/s, the EKF's worst straight reached 1.53 % even at 1 ms (goals 1-20, 2026-11-28).
+
 ### map_timelapse
 
 ```bash
@@ -740,3 +751,20 @@ side-on (a staging pose before the drop pose); fields that follow the swept outl
 a rectangle round it (at this heading the `slow` band's swept outline with its 5 cm margin
 reaches 0.52 m towards the counter, its rectangle 0.66 m); or a drop pose at least 0.72 m from
 the face, which keeps the `slow` field clear at any heading, though not the faster ones.
+
+### Measured at 1, 2 and 5 ms
+
+Stage S4 drove goals 1-20 once per physics step on 2026-11-28 (`physics_step:=`, a fresh launch
+each time, the robot at its spawn, the performance power profile, nothing else running):
+
+| Step | Goals | Goal time | Held command age p99.9 / max | End error by ground truth, mean / max | Cores: Gazebo / `nav2_container` / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|
+| 1 ms | 20 of 20 | 446.0 s | 0.081 / 0.082 s | 0.060 / 0.150 m | 1.02 / 1.03 / 2.96 | 1.000 (0.997) |
+| 2 ms | 20 of 20 | 448.3 s | 0.082 / 0.082 s | 0.060 / 0.150 m | 0.59 / 0.62 / 1.77 | 1.000 (0.999) |
+| 5 ms | 20 of 20 | 450.5 s | 0.080 / 0.085 s | 0.133 / 0.315 m | 0.41 / 0.47 / 1.28 | 1.000 (0.999) |
+
+No goal needed a recovery, and each run passed 6 of 6 checks. Nav2 drives as well at 5 ms, and
+the laptop does less than half the work, but the robot stops further from its goals: Nav2 judges
+a goal by AMCL's estimate, and at 5 ms AMCL is off, because the EKF's odometry is about 11 % long
+([above](#odometry---odometry)). The world files keep 1 ms; the stage's whole table and its reasons
+are in the [warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared).
