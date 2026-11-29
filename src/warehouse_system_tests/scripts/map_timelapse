@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Make a time-lapse GIF of a map being built, from a bag (see map_timelapse.py)."""
+"""Make a time-lapse GIF of a mapping or a navigation run, from a bag (see map_timelapse.py)."""
 
 import sys
 

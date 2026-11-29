@@ -3,7 +3,7 @@
 <package format="3">
   <name>warehouse_system_tests</name>
   <version>0.1.0</version>
-  <description>Simulation test tools of the warehouse AMR: drive_route drives a route of the location registry, evaluate_localization measures AMCL and odometry against ground truth from a bag, map_timelapse turns a mapping bag into a GIF, measure_load samples the CPU, memory and Gazebo's real-time factor of a run, goal_set writes the frozen goal set of the navigation benchmark, nav_benchmark drives it with Nav2 and records the run, evaluate_navigation judges that run from its bag, and safety_scenarios drives the robot into safety situations (a teleop override first) and judges each from its own bag.</description>
+  <description>Simulation test tools of the warehouse AMR: drive_route drives a route of the location registry, evaluate_localization measures AMCL and odometry against ground truth from a bag, map_timelapse turns a mapping or a navigation bag into a GIF, measure_load samples the CPU, memory and Gazebo's real-time factor of a run, goal_set writes the frozen goal set of the navigation benchmark, nav_benchmark drives it with Nav2 and records the run, evaluate_navigation judges that run from its bag, and safety_scenarios drives the robot into safety situations (a teleop override first) and judges each from its own bag.</description>
   <maintainer email="tanay.baisware@gmail.com">Tanay Baisware</maintainer>
   <license>Apache-2.0</license>
   <url type="repository">https://github.com/TANAY779/ros2-warehouse-amr</url>

@@ -459,7 +459,9 @@ It prints these 14 lines (S6b adds the six filter servers):
 ```
 
 Within about 20 s of the launch; until then some say `unconfigured [1]` or `inactive [2]`. A
-node that stays there failed to configure or activate: its error is in the launch's output.
+node that stays there failed to configure or activate: its error is in the launch's output. If
+it prints nothing at all, no `ros2` daemon was running: the command starts one, but lists the
+nodes itself after only 0.5 s, before DDS discovery has named them. Run it again.
 
 **H2. Footprint, padding and frames.**
 
@@ -652,7 +654,10 @@ included. Right after the launch, a `ros2 param get` on the velocity smoother so
 twice in the second); each of those keys printed the stated value in the other run. On
 2026-11-29 (stage S5), run as written here on a fresh launch, H1, H3, H5 and H8 printed the
 values above, H5 with `cmd_vel_mux` as the monitor's input; with `localization:=amcl` and no
-navigation, H8 printed the chain without Nav2 described under H8.
+navigation, H8 printed the chain without Nav2 described under H8. In stage 3a-runs, the same
+day, H2-H8 printed the values above on two fresh launches, once after a navigation goal and once
+with the robot at its spawn. On each, the first H1 ran with no daemon running yet and printed
+nothing; on the second launch the next H1, 5 s later, printed the 14 lines.
 
 ### Things that look wrong but are not
 

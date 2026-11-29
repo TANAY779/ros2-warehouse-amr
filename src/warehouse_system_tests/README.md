@@ -2,13 +2,13 @@
 
 The **test tools** of the simulation: `drive_route` drives a scripted route,
 `evaluate_localization` measures AMCL (and, with `--odometry`, the odometry) against ground truth
-from a bag, `map_timelapse` turns a mapping bag into a GIF, and `measure_load` measures what a
-run costs the laptop and how fast Gazebo runs. The navigation benchmark adds three more:
-`goal_set` writes a frozen set of goal poses, `nav_benchmark` drives them with Nav2 and records
-the run, and `evaluate_navigation` judges that run from its bag. `safety_scenarios` drives the
-robot into safety situations, a teleop override first, and judges each from its own bag. They
-work in simulation only and steer on, or compare with, Gazebo's ground truth, so they are never
-part of the robot stack (plan P2-D11).
+from a bag, `map_timelapse` turns a mapping or a navigation bag into a GIF, and `measure_load`
+measures what a run costs the laptop and how fast Gazebo runs. The navigation benchmark adds
+three more: `goal_set` writes a frozen set of goal poses, `nav_benchmark` drives them with Nav2
+and records the run, and `evaluate_navigation` judges that run from its bag. `safety_scenarios`
+drives the robot into safety situations, a teleop override first, and judges each from its own
+bag. They work in simulation only and steer on, or compare with, Gazebo's ground truth, so they
+are never part of the robot stack (plan P2-D11).
 
 The package keeps its name, but it holds no automated tests any more: its launch tests were
 removed on 2026-11-07 with every other test of the project
@@ -22,7 +22,7 @@ is checked by running the system and measuring it, with these tools and with the
 |---|---|
 | `scripts/drive_route`, `warehouse_system_tests/route_driver.py` | The `drive_route` command: the controller (pure Python) and the ROS node around it |
 | `scripts/evaluate_localization`, `warehouse_system_tests/localization_eval.py` | The `evaluate_localization` command |
-| `scripts/map_timelapse`, `warehouse_system_tests/map_timelapse.py` | The `map_timelapse` command |
+| `scripts/map_timelapse`, `warehouse_system_tests/map_timelapse.py` | The `map_timelapse` command: a GIF of a mapping bag, or with `--nav` of a navigation bag |
 | `scripts/measure_load`, `warehouse_system_tests/measure_load.py` | The `measure_load` command (no ROS node: it reads `/proc` and Gazebo's statistics through gz-transport) |
 | `scripts/goal_set`, `warehouse_system_tests/goal_set.py` | The `goal_set` command, and the reader of goal set files |
 | `config/goal_sets/warehouse_50.yaml` | The frozen goal set: 50 goal poses, written once by `goal_set` and committed |
@@ -273,24 +273,78 @@ odometry on survey drives: on a `nav_benchmark` bag, where the robot follows Nav
 
 ### map_timelapse
 
+It turns a bag into a GIF, without a screen recorder or a display: a map being built (Phase 2),
+or, with `--nav`, a navigation run (Phase 3a).
+
 ```bash
-# While slam_toolbox maps (localization:=slam) and drive_route drives the survey:
+# A map being built. While slam_toolbox maps (localization:=slam) and drive_route drives the survey:
 ros2 bag record -o bags/mapping --use-sim-time --topics /map /robot1/ground_truth/odom /clock
 # Afterwards:
 ros2 run warehouse_system_tests map_timelapse bags/mapping docs/media/phase-02-mapping.gif
+
+# A navigation run: with sim.launch.py world:=warehouse navigation:=true running and the robot
+# at its spawn, the teleop override case drives to pick_4_07 and records its bag:
+ros2 run warehouse_system_tests safety_scenarios mux_override --out bags/demo
+ros2 run warehouse_system_tests map_timelapse --nav bags/demo/mux_override docs/media/phase-03a-navigation.gif
+# A benchmark run works the same way:
+ros2 run warehouse_system_tests map_timelapse --nav bags/s3b_baseline /tmp/benchmark.gif
 ```
 
-Each frame shows the newest `/map` at its moment (unknown grey, free white, occupied black, as
-in RViz), the ground-truth path so far in blue and the robot in orange; frames are evenly
-spaced in sim time, and the last one stays for 2 s. Options: `--frames` (default 60),
-`--width` in pixels (640), `--frame-ms` (100), `--max-mb` (3, the repository's limit for
-`docs/media`), `--namespace`, `--map-topic`. All frames share a six-colour palette and Pillow
-stores only what changed from one frame to the next, so the file stays small: the Phase 2 GIF,
-`docs/media/phase-02-mapping.gif`, is 60 frames of 640 x 452 px in 0.18 MB, made in about 3 s
-from the 218 MiB bag of the survey mapping run (10 min 08 s of mapping); a smoke-route mapping
-gives 0.11 MB. The same bag always gives the same bytes. If a GIF would still be larger than
-`--max-mb`, the command keeps every second frame, then narrows the frames, until it fits; exit
-code 1 if it cannot.
+Options of both: `--frames` (default 60, with `--nav` 240), `--width` in pixels (640),
+`--frame-ms` (100), `--max-mb` (3, the repository's limit for `docs/media`), `--namespace`
+(`robot1`); `--map-topic` (`/map`) for a mapping bag, `--map` for `--nav`. The frames are evenly
+spaced in sim time, and the last one stays for 2 s. All frames share one palette, and Pillow
+stores only what changed from one frame to the next, so the file stays small. A frame that did
+not change at all is not stored again: the one before stays on screen longer, so a GIF can hold
+fewer frames than `--frames`, and the command prints how many it holds. If a GIF would still be
+larger than `--max-mb`, the command keeps every second frame, then narrows the frames, until it
+fits; exit code 1 if it cannot, 2 if the bag or the map cannot be read. The same bag always
+gives the same bytes.
+
+**A map being built.** Each frame shows the newest `/map` at its moment (unknown grey, free
+white, occupied black, as in RViz), the ground-truth path so far in blue and the robot in
+orange. The Phase 2 GIF, `docs/media/phase-02-mapping.gif`, is 60 frames of 640 x 452 px in
+0.18 MB, made in about 3 s from the 218 MiB bag of the survey mapping run (10 min 08 s of
+mapping); a smoke-route mapping gives 0.11 MB.
+
+**A navigation run (`--nav`).** It draws a bag that `nav_benchmark` or a `safety_scenarios` case
+recorded: it needs ground truth and `cmd_vel` (exit code 2 without them), and draws the rest when
+the bag has it. Each frame shows, from the bottom up:
+
+1. **The saved map** Nav2 ran on, in greys so that it stays in the background: walls mid grey,
+   unknown light grey. The default is `warehouse_navigation`'s `maps/warehouse.yaml`, the map
+   `navigation:=true` loads; `--map` names another map file.
+2. **The footprint trail**: the robot's outline from `robot.yaml` (0.64 x 0.48 m), painted at the
+   ground-truth poses up to the frame's moment in the colour of the speed there, from light blue
+   (below 0.1 m/s) to dark blue (over 0.8 m/s) in five steps. The speed is ground truth's over
+   0.1 s, as `evaluate_navigation` measures it. The steps at 0.3 and 0.5 m/s are the caps of the
+   speed zones that Phase 3b adds. A newer footprint covers an older one, so where the robot
+   passed twice the trail shows the second pass.
+3. **Nav2's plan** in orange while a goal runs, and its end, the goal, as an orange disc. The plan
+   is `/robot1/plan`, the planner server's path, which the behaviour tree renews once a second.
+4. **The robot's outline** at the frame's moment, with a line to its front.
+5. **Above the map**: the time since the first frame, the distance driven, the speed, and who
+   drives. `teleop has priority (twist_mux)` while the newest command twist_mux passed on
+   (`cmd_vel_mux`) came from `cmd_vel_teleop`: twist_mux passes stamps on unchanged, so the
+   stamp tells whose command it was. This holds for 1 s after it, which covers the 0.5 s after
+   teleop's last command in which twist_mux passes nothing at all. Otherwise `Nav2 drives` while
+   a goal runs, and after it the goal's result; with several goals they are numbered
+   (`goal 5 of 20: Nav2 drives`). **Below the map**, the key.
+
+The frames run from 1 s before the first goal starts to 1 s after the last goal ends (the goals
+come from the `navigate_to_pose` action's status in the bag; without it, the whole ground truth).
+With the default 240 frames a 40 s drive plays at about 1.7 times its speed, and a 20-goal
+benchmark run of 8 minutes at 20 times. A bag recorded before 3a-runs by `safety_scenarios` has
+no plan, and one recorded before stage S5 no `cmd_vel_mux`: the GIF then has no plan or no
+teleop label. Measured on 2026-11-29: the 20-goal run of stage S5 (`nav_benchmark`, 8 min 03 s,
+460 plans) gave 240 frames of 640 x 469 px in 0.23 MB, made in about 6 s; a 50-goal run of
+3a-runs (18 min 10 s, 1040 plans) 0.27 MB in about 9 s. The Phase 3a GIF,
+`docs/media/phase-03a-navigation.gif`, is the `mux_override` run of 3a-runs
+([below](#phase-3a-acceptance-runs)): 32 s of sim time in 221 frames of 640 x 469 px (of 240,
+because the robot stands before and after its goal), 0.09 MB, 26 s of playback, made in 3 s.
+
+Stage S9 adds the zone layers (keepout zones in red, speed zones in amber): they go between the
+map and the trail, in `NavFrames.background` of `map_timelapse.py`, with their entries in the key.
 
 ### measure_load
 
@@ -833,6 +887,78 @@ most likely end because RPP's slow-down for the goal, over its last 0.6 m
 followed and the goal succeeded, 0.15 m from its pose. twist_mux does not take part in that
 decision: it passed every command on unchanged. Run 2 held the robot 0.7 s at the same goal.
 
+### Phase 3a acceptance runs
+
+Stage 3a-runs judged Phase 3a against its acceptance (plan section 1) on 2026-11-29. Each run
+came from a fresh launch (`navigation:=true`, headless, the world file's 1 ms step), with the
+robot at its spawn, the performance power profile, on mains and no other simulation on the
+laptop. Then `nav_benchmark --goals 50` drove all 50 goals of the frozen set,
+`evaluate_navigation` judged the bag, and `evaluate_localization` measured AMCL on the same bag.
+Goals 21-50 were driven here for the first time (plan P3-D22). Nothing was changed because of
+them.
+
+| Run | Goals reached | Failed goals | Holds over 2 s | Held command age p99.9 / max | Base timeouts while moving | RTF mean (worst 10 s) | Cores: Gazebo / `nav2_container` / run | AMCL error mean / P95 / max | CPU package |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 50 of 50 | none | none (longest 0.6 s, 2.8 s in all) | 0.081 / 0.082 s | 0 | 1.000 (0.998) | 1.02 / 1.04 / 3.04 | 0.028 / 0.055 / 0.090 m | 92 °C mean, 97 °C max |
+| 2 | 50 of 50 | none | none (longest 0.6 s, 2.3 s in all) | 0.081 / 0.082 s | 0 | 1.000 (0.995) | 1.05 / 1.06 / 3.10 | 0.029 / 0.056 / 0.104 m | 94 °C mean, 100 °C max |
+| 3 | 50 of 50 | none | none (longest 0.6 s, 1.9 s in all) | 0.082 / 0.092 s | 0 | 0.998 (0.946) | 1.06 / 1.10 / 3.12 | 0.028 / 0.055 / 0.100 m | 91 °C mean, 97 °C max |
+
+The acceptance asks each run for at least 48 of the 50 goals, a held command age under 0.12 s
+for 99.9 % of the moving commands and never over 0.15 s, no base timeout while the robot moves,
+and an RTF of at least 0.95 on average. Each run passed `6 of 6 navigation checks pass`.
+
+- **Goals:** every goal succeeded, and none needed a recovery, so none was lost to a dock bar
+  (plan R3-27). A run took 1038.5-1041.0 s of goal time and 698.7-699.2 m of driving. By ground
+  truth the robot stopped 0.054-0.057 m from its goals on average, at most 0.139-0.169 m (the
+  goal checker judges AMCL's estimate against 0.10 m).
+- **Holds:** 7-9 per run, none over 0.6 s: at goals 10, 12, 16 and 19 in every run, as in the
+  runs of goals 1-20 since the stall fix, at goal 14 in runs 1 and 2, at goal 2 in run 1, and at
+  goals 40, 41, 43 and 48 of the new ones (41 in every run). The 10.1 s hold at goal 10 in S5's
+  first run ([above](#measured-with-twist_mux-stage-s5)) did not come back.
+- **Commands:** the monitor's delay from `cmd_vel_mux` stayed at 20 ms median and 31 ms for
+  99 %, at most 31-45 ms. The largest held command age, 0.092 s in run 3 (0.082 s in runs 1 and
+  2), came at the start of a burst of load from other programs (below).
+- **Load:** RTF 1.000, 1.000 and 0.998 on average. During run 3, other programs on the laptop
+  took up to 4.5 cores in short bursts: 16 of its 546 two-second samples show more than 1.5
+  cores outside the run, against at most 1.3 cores in runs 1 and 2. Its RTF fell to 0.946 over
+  the worst 10 s and to 0.843 over the worst 2 s, and the run still passed every check. The run
+  itself cost 3.04-3.12 cores: Gazebo 1.02-1.06, `nav2_container` 1.04-1.10, twist_mux 0.07.
+  MemAvailable stayed above 6.0 GiB.
+- **AMCL** (information; Phase 3a does not judge it): over the goals the mean error was
+  0.028-0.029 m and the 95th percentile 0.055-0.056 m. The largest was 0.090 m (run 1, goal 10),
+  0.104 m (run 2, goal 38) and 0.0997 m (run 3, goal 20): one pose of run 2's 2825 went over
+  Phase 2's 0.10 m limit. `evaluate_localization` puts AMCL's convergence after the last moment
+  the error reached 0.10 m, so for run 2 it reports convergence at 819 s and fails its two AMCL
+  lines; runs 1 and 3 pass them. Its two IMU lines fail in every run because `nav_benchmark`
+  does not record the IMU.
+- **Zones** (information, from the true polygons of `layout.yaml`; judged from stage S6b on,
+  with the masks): no keepout entry in any run. The robot's outline came no closer than 0.93 m
+  to a dock bar's keepout box (R3-27), 0.62 m to the forklift area and 0.87 m to the packer
+  walkway. With no speed filter before S6b, the robot crossed each of the ten speed zones at up
+  to 1.00 m/s, by command and by ground truth, and nothing was published on `speed_limit`.
+- **A void run:** the first run 3, started at 14:31, does not count. From 14:35, programs
+  outside the simulation (a browser and the editor) took the free memory from 7.5 GB to 1.4 GB
+  in about two minutes: goal 11 ran at about 0.6 times real time, and the run's memory guard
+  stopped the launch at 1.36 GB during goal 12. Run 3 was driven again after a restart.
+
+**Then the teleop override and the checks by hand**, on one more fresh launch set up the same
+way:
+
+- `safety_scenarios mux_override` passed 3 of 3 checks, as in S5. The override started at
+  0.96 m/s, 2.6 s after the goal to `pick_4_07` was accepted. The robot stood 0.70 s after the
+  first zero command (limit 0.8 s), 0.33 m further on. None of Nav2's commands reached `cmd_vel`
+  during the 1.95 s of zero commands; Nav2's first command reached it 0.54 s after the last one
+  (limit 0.7 s), the robot drove on 0.65 s after the last one, and the goal succeeded after
+  30.3 s. RTF 1.000. Its bag is the Phase 3a GIF ([map_timelapse](#map_timelapse)).
+- The checks H1-H8 of the [`warehouse_navigation` README](../warehouse_navigation/README.md#checking-nav2-by-hand)
+  printed the values it states, H8's best-effort subscriptions of twist_mux and
+  `diff_drive_controller` included. They ran twice: right after `mux_override` with the robot
+  standing at `pick_4_07`, and on a fresh launch of their own with the robot at its spawn. H2-H8
+  printed the same values both times. Each time, the first H1 printed nothing at all; on the
+  fresh launch the next one, 5 s later, printed the 14 nodes `active [3]`. The run scripts stop
+  the `ros2` daemon before each launch, and the first `ros2` command after that starts the
+  daemon but looks for nodes itself, for only 0.5 s: too short for DDS discovery to name them.
+
 ## Safety scenarios
 
 `safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
@@ -864,10 +990,12 @@ drive the robot themselves.
 
 **Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`:
 ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
-`collision_monitor_state`, the `navigate_to_pose` action's status and `/rosout`. It waits until
-the recorder has subscribed, to its own `cmd_vel_teleop` publisher as well, then 3 s more, as
-`nav_benchmark` does. The case is judged from the bag afterwards, with `evaluate_navigation`'s
-reader, so the bag holds everything the verdict rests on.
+`collision_monitor_state`, the `navigate_to_pose` action's status, `/rosout` and, since 3a-runs,
+Nav2's `plan`, which no check uses: it lets `map_timelapse --nav` draw the case (the Phase 3a GIF
+is a `mux_override` run). It waits until the recorder has subscribed, to its own
+`cmd_vel_teleop` publisher as well, then 3 s more, as `nav_benchmark` does. The case is judged
+from the bag afterwards, with `evaluate_navigation`'s reader, so the bag holds everything the
+verdict rests on.
 
 **mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back.
 
@@ -916,3 +1044,5 @@ twist_mux's 0.5 s teleop timeout plus the wait for the velocity smoother's next 
 monitor's transform wait. In an earlier run the override started at 0.8 m/s, while the robot
 was still speeding up: it stood after 0.62 s, Nav2 came back after 0.53 s, and the goal
 succeeded; the trigger is 0.95 m/s since, so the case tests the stop from near the top speed.
+Stage 3a-runs ran the case once more: 3 of 3, the robot stood after 0.70 s and Nav2 came back
+after 0.54 s ([Phase 3a acceptance runs](#phase-3a-acceptance-runs)).

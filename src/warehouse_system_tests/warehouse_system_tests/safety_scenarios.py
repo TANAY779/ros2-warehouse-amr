@@ -123,9 +123,10 @@ OVERRIDE_TIME = 2.0              # s of zero commands: well under the progress c
 STOP_SPEED = 0.05                # m/s: below this the robot stands (plan S5)
 STOP_LIMIT = 0.8                 # s from the first zero command until the robot stands
 HANDBACK_LIMIT = 0.7             # s from the last zero command until Nav2 reaches the base
-# What the case records (relative to the namespace), plus /rosout.
+# What the case records (relative to the namespace), plus /rosout. Nav2's plan is not judged:
+# it lets map_timelapse --nav draw the run (the Phase 3a GIF is this case).
 MUX_TOPICS = ('ground_truth/odom', 'cmd_vel', 'cmd_vel_mux', 'cmd_vel_smoothed', TELEOP_TOPIC,
-              'collision_monitor_state', 'navigate_to_pose/_action/status')
+              'collision_monitor_state', 'navigate_to_pose/_action/status', 'plan')
 
 # Waiting, in wall-clock seconds.
 READY_WAIT = 60.0                # for Nav2, AMCL, twist_mux and the monitor
