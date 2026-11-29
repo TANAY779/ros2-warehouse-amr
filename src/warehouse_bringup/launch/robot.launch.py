@@ -15,10 +15,16 @@
 """
 Bring up one robot inside its namespace (the robot scope of plan section 2.3).
 
-Starts robot_state_publisher, the ros2_control controller manager, the three controllers and
-the EKF. With hardware:=gz the controller manager runs inside Gazebo, so this file spawns the
-robot into the running world and starts its bridge; with hardware:=mock it runs
-ros2_control_node instead. Gazebo itself (world scope) is started by sim.launch.py.
+Starts robot_state_publisher, the ros2_control controller manager, the three controllers, the
+EKF and twist_mux, which decides whose velocity commands the robot obeys. With hardware:=gz the
+controller manager runs inside Gazebo, so this file spawns the robot into the running world and
+starts its bridge; with hardware:=mock it runs ros2_control_node instead. Gazebo itself (world
+scope) is started by sim.launch.py.
+
+twist_mux (plan P3-D13, P3-D14) forwards teleop's commands (cmd_vel_teleop, priority 100) over
+Nav2's (cmd_vel_smoothed, priority 10), as config/twist_mux.yaml sets. Its output goes to the
+base (cmd_vel) without navigation, and to Nav2's collision monitor (cmd_vel_mux) with
+navigation:=true, so the safety fields check every command before the base.
 
 localization:=slam adds slam_toolbox, localization:=amcl adds AMCL starting at the spawn pose
 (warehouse_navigation's slam.launch.py and localization.launch.py). AMCL needs a map on /map
@@ -164,6 +170,19 @@ def launch_setup(context):
         spawner('imu_sensor_broadcaster', ['~/imu:=imu']),
         include('warehouse_navigation', 'ekf.launch.py'),
     ]
+
+    # Command arbitration, for every hardware (plan P3-D14): teleop and Nav2 both send to
+    # twist_mux, never to the base directly. With navigation its output goes to the collision
+    # monitor, which passes it on to cmd_vel; without, straight to the base. twist_mux's own
+    # launch file remaps the absolute /cmd_vel_out, which never matches the node's relative
+    # cmd_vel_out inside /robot1, so the node is started here. Its timeouts run on the node's
+    # clock, so it needs sim time in Gazebo: the SetParameter at the top of this group gives it.
+    actions.append(Node(
+        package='twist_mux', executable='twist_mux',
+        parameters=[os.path.join(get_package_share_directory('warehouse_bringup'), 'config',
+                                 'twist_mux.yaml')],
+        remappings=[('cmd_vel_out', 'cmd_vel_mux' if navigation else 'cmd_vel')],
+        output='screen'))
 
     # Localization and navigation, like the EKF, run after the /tf remaps: they read this
     # robot's scan and tf, and publish map -> odom on this robot's tf (plan F5, F6). The

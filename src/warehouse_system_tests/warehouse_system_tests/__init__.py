@@ -16,5 +16,5 @@
 The simulation test tools of the warehouse AMR, and their helpers.
 
 The tools are drive_route, evaluate_localization, map_timelapse, measure_load, goal_set,
-nav_benchmark and evaluate_navigation (see the README).
+nav_benchmark, evaluate_navigation and safety_scenarios (see the README).
 """

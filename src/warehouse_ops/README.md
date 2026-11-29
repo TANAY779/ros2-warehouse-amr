@@ -69,8 +69,11 @@ drop_pack_1: SUCCEEDED after 8.3 s, the robot 0.03 m and 0.07 rad from drop_pack
 The `[INFO]` lines come from `BasicNavigator` (`nav2_simple_commander`), the library the tool
 drives Nav2 with; every other line is the tool's own.
 
-Until stage S5 puts twist_mux in front of the collision monitor, teleop and Nav2 both publish on
-`/robot1/cmd_vel`: stop `navigate` (Ctrl-C cancels its goal) before you drive by hand.
+Teleop overrides Nav2 through twist_mux while a goal runs, and Nav2 drives on half a second
+after teleop's last command. To drive by hand for longer than a few seconds, stop `navigate`
+first (Ctrl-C cancels its goal): while teleop holds the robot, Nav2's progress checker fails the
+goal after 10 s without 0.5 m of progress
+([Driving with teleop](../warehouse_bringup/README.md#driving-with-teleop)).
 
 ## Options
 
@@ -229,8 +232,8 @@ fails at once. The tool then prints:
   the robot stands in a keepout margin or an obstacle: drive it out by hand
 ```
 
-Drive it out with the teleop window (until S5, after Ctrl-C on `navigate`), then send the goal
-again.
+Drive it out with the teleop window, then send the goal again. While Nav2 runs, the window
+drives in its manual mode, at 0.3 m/s at most.
 
 ## Ctrl-C
 

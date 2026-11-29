@@ -46,9 +46,11 @@ The robot spawns at x, y and yaw where they are given. The others come from the 
 spawn pose in the location registry (warehouse_layout/generated/locations.yaml) when the
 registry was generated for this world, and are 0 in any other world (spawn_pose below).
 
-Drive with teleop, stamped and in sim time (see the package README):
-  ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-    --ros-args -r __ns:=/robot1 -p stamped:=true -p use_sim_time:=true
+Drive by keyboard through twist_mux's teleop input, cmd_vel_teleop, stamped and in sim time
+(see the package README; with navigation:=true the teleop window drives in its manual mode):
+  ros2 run warehouse_bringup teleop_window
+  ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r __ns:=/robot1 \
+    -r cmd_vel:=cmd_vel_teleop -p stamped:=true -p use_sim_time:=true
 """
 
 import math

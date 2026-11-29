@@ -1,0 +1,38 @@
+# twist_mux: which velocity command the robot obeys (plan Phase 3a, stage S5; P3-D13, P3-D14).
+#
+# Each input is a topic with a priority. The mux forwards every message of the input with the
+# highest priority that has sent within its timeout, unchanged (its stamp too), and drops the
+# messages of the other inputs. It publishes nothing while every input is silent, so the base's
+# own cmd_vel_timeout (0.15 s, controllers.yaml) still brakes the robot when nobody sends.
+#
+# robot.launch.py starts it in the robot's namespace for every hardware and remaps its output,
+# cmd_vel_out: to cmd_vel, the base, without navigation; to cmd_vel_mux, the input of Nav2's
+# collision monitor, with navigation:=true, so that the safety fields check teleop's commands as
+# well as Nav2's. The topic names are relative and resolve in the namespace, for example
+# /robot1/cmd_vel_teleop. The key /**/twist_mux matches the node in any namespace.
+/**/twist_mux:
+  ros__parameters:
+    # Default true in twist_mux 4.5.0, written out: subscribe and publish TwistStamped, the only
+    # type diff_drive_controller and the collision monitor (enable_stamped_cmd_vel) take here.
+    use_stamped: true
+    topics:
+      # Nav2's commands: the velocity smoother's output. Nothing publishes it without navigation.
+      navigation:
+        topic: cmd_vel_smoothed
+        # s: how long after its last message an input counts as alive. Nav2 has the lowest
+        # priority, so this value never decides what passes, only what the mux's diagnostics
+        # report; 0.5 s, like teleop's.
+        timeout: 0.5
+        # 0-255, higher wins: below teleop, so a person at the keys overrides Nav2 at once.
+        priority: 10
+      # Driving by hand: the teleop window, drive_route --cmd-topic cmd_vel_teleop and
+      # safety_scenarios. All of them send at 20 Hz.
+      teleop:
+        topic: cmd_vel_teleop
+        # s: teleop keeps the robot this long after its last message: ten periods at 20 Hz, so
+        # Nav2 never slips in between two teleop commands, nor among the three zero commands the
+        # teleop window sends over 0.1 s after a key is released. Nav2 drives on 0.5 s after
+        # teleop's last command.
+        timeout: 0.5
+        # Above Nav2's 10: teleop wins whenever it sends.
+        priority: 100

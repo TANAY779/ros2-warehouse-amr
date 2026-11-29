@@ -228,11 +228,16 @@ and the extents are grown by the stop margin. Each input and the file it comes f
 The last part lists, for three sets of commands, the bands they select and the commands that
 fall in no band. For such a command the monitor keeps the previous field and warns. The sets are
 Nav2's commands (the velocity smoother's limits), every command the base carries out, and the
-teleop window's, whose default top speeds are the base's limits and which reverses as fast as it
-drives forward. Today Nav2 uses `rotate`, `slow`, `aisle` and `fast`; the base and the teleop
-window use all six; and no command falls in no band. Until stage S5 the teleop window publishes
-straight to `cmd_vel`, past the monitor. S5 sends it through twist_mux into the monitor, and caps
-its reverse at 0.3 m/s.
+teleop window's while Nav2 runs. Since stage S5 the window sends to twist_mux, which passes its
+commands to the monitor only while Nav2 runs, and then the window is in its manual mode: forward
+and backward at most 0.3 m/s, turning at up to the base's 2.0 rad/s. Nav2 uses `rotate`, `slow`,
+`aisle` and `fast`; the base all six; the teleop window `rotate`, `reverse`, `slow` and, when it
+turns faster than 1.0 rad/s while it drives, `catch_all`; and no command falls in no band. A last
+line says what the window does without Nav2: up to 1.2 m/s forward and 0.3 m/s backward, through
+twist_mux straight to the base, with no monitor running. The window's two speeds are written in
+`safety_fields.py` by hand (`TELEOP_MANUAL_MODE_SPEED`, `TELEOP_MAX_REVERSE_SPEED`):
+`warehouse_bringup`, which holds the window, depends on this package, so this package cannot
+read them from there.
 
 **Why a table without a verdict.** The owner chose not to have a checker tool (plan Q4 (c)).
 What decides whether the fields are right is the robot: the safety scenarios of stages S8a

@@ -36,8 +36,8 @@ launch, with the robot at its spawn) it does this, in order:
    no /clock (1000 messages a second); no scans unless --with-scans. Topics: RECORDED in the
    robot's namespace and /rosout, plus the navigate_to_pose action's status, a hidden topic
    (``--include-hidden-topics``), so that the bag itself holds when each goal ran and how it
-   ended. Topics that do not exist yet (cmd_vel_mux and cmd_vel_teleop before stage S5,
-   speed_limit before S6b) stay in the list: the recorder subscribes once they appear. It
+   ended. Topics without a publisher yet (cmd_vel_teleop until someone drives by hand,
+   speed_limit before stage S6b) stay in the list: the recorder subscribes once they appear. It
    waits until the recorder has subscribed to every listed topic that has a publisher, then
    DISCOVERY_SETTLE seconds more.
 4. **Starts measure_load** (``--duration 0 --out DIR``), which samples CPU, memory and
@@ -142,7 +142,7 @@ CHECK_PERIOD = 0.5               # between two rounds of the readiness checks
 ANSWER_WAIT = 5.0                # for one service, action server, answer or amcl_pose
 RECORDER_WAIT = 30.0             # for the recorder's bag folder and subscriptions
 # After the recorder has subscribed: DDS matches the publisher's end separately, a moment later
-# (drive_route's wait_for_controller explains it). The robot stands meanwhile.
+# (drive_route's wait_for_receiver explains it). The robot stands meanwhile.
 DISCOVERY_SETTLE = 3.0
 CLOCK_TIMEOUT = 10.0             # no new ground truth for this long: the simulation stopped
 CANCEL_WAIT = 5.0                # for Nav2 to answer a cancel request

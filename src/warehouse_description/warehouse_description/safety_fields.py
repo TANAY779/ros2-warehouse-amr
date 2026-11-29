@@ -22,7 +22,8 @@ that the command falls in: warehouse_navigation's config/nav2_params.yaml, colli
 velocity_fields. For each band this prints what its polygon must cover, from robot.yaml and
 controllers.yaml through robot_config's sweep model, next to the polygon and the spare on each
 side. Then it prints which bands the commands of Nav2, of the base and of the teleop window
-select, and the commands that select none.
+select, and the commands that select none. The teleop window's commands reach the monitor
+through twist_mux only while Nav2 runs, and then in its manual mode (0.3 m/s both ways).
 
 It is a table without a verdict (plan Q4 (c)): the safety scenarios of stages S8a and S8b are
 the verdict. It reads files only, starts no ROS node, and exits 0 once it has printed the
@@ -40,6 +41,12 @@ from ament_index_python.packages import PackageNotFoundError
 import yaml
 
 from warehouse_description import robot_config
+
+# The teleop window's defaults (warehouse_bringup's teleop_window.py, parameters
+# manual_mode_speed and max_reverse_speed). warehouse_bringup depends on this package, so they
+# are written here by hand: keep them in step.
+TELEOP_MANUAL_MODE_SPEED = 0.3   # m/s, forward and backward while Nav2 runs (plan Q2 (b))
+TELEOP_MAX_REVERSE_SPEED = 0.3   # m/s, backward at any time: the base's reverse limit
 
 
 @dataclass(frozen=True)
@@ -296,15 +303,19 @@ def print_bands(robot, base, bands):
 def print_coverage(base, bands, nav2_linear, nav2_angular):
     """Print, for the commands of Nav2, the base and the teleop window, the bands they select."""
     print('\nThe band each command selects: the first that contains it, bounds included.')
-    # The teleop window's default top speeds (max_linear_speed, max_angular_speed) are the
-    # base's forward and turn limits, and it reverses as fast as it drives forward.
     base_angular = (base.min_angular_velocity, base.max_angular_velocity)
+    # The teleop window sends to twist_mux (cmd_vel_teleop), which passes its commands to the
+    # collision monitor only while Nav2 runs, and then the window is in its manual mode: forward
+    # and backward at most its manual_mode_speed, turning at up to the base's limit (plan
+    # Q2 (b)). Without Nav2 no monitor checks any command.
+    teleop_linear = (max(-TELEOP_MANUAL_MODE_SPEED, base.min_velocity),
+                     min(TELEOP_MANUAL_MODE_SPEED, base.max_velocity))
     for name, linear, angular in (
             ("Nav2's commands (the velocity smoother's limits)", nav2_linear, nav2_angular),
             ('the base (every command it carries out)',
              (base.min_velocity, base.max_velocity), base_angular),
-            ("the teleop window (the base's top speeds, also backwards)",
-             (-base.max_velocity, base.max_velocity), base_angular)):
+            ('the teleop window in its manual mode, while Nav2 runs', teleop_linear,
+             base_angular)):
         selected, uncovered = coverage(bands, linear, angular)
         print(f'  {name}: v {_span(*linear)} m/s, ω {_span(*angular)} rad/s')
         print(f'    selects {", ".join(selected) or "no band"}')
@@ -312,6 +323,9 @@ def print_coverage(base, bands, nav2_linear, nav2_angular):
             print('    in no band: none')
         for v_range, w_range in uncovered:
             print(f'    in no band: v {_span(*v_range)} m/s, ω {_span(*w_range)} rad/s')
+    print(f'  Without Nav2 the teleop window drives up to {base.max_velocity:g} m/s forward and '
+          f'{TELEOP_MAX_REVERSE_SPEED:g} m/s backward\n  (max_reverse_speed), through '
+          'twist_mux straight to the base: no collision monitor runs then.')
 
 
 def main(argv=None):

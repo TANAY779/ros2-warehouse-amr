@@ -19,8 +19,8 @@ AMCL, occupancy grids, lifecycle managers or rosbag2, the
 
 ## At a glance
 
-- **Current phase (as of 2026-11-28):** Phase 3a (Nav2 navigation) is **in progress**. Its
-  first seven stages are done: S0, the leftovers of the Phase 2 review; S1, measuring the
+- **Current phase (as of 2026-11-29):** Phase 3a (Nav2 navigation) is **in progress**. Its
+  eight build stages, S0-S5, are done: S0, the leftovers of the Phase 2 review; S1, measuring the
   laptop (`measure_load`, Gazebo without its window, the physics step as a launch argument, and
   odometry checks from a bag); S2a, Nav2 in the robot scope (`navigation:=true`: Nav2 and
   AMCL in one container drive the robot to a goal pose); S2b, RViz's navigation view, the
@@ -28,7 +28,8 @@ AMCL, occupancy grids, lifecycle managers or rosbag2, the
   safety fields' derivation; S3a, a command line for named locations
   (`ros2 run warehouse_ops navigate --to pick_2_03`); S3b, a navigation benchmark: a frozen
   set of 50 goal poses, `nav_benchmark`, which drives them with Nav2 and records the run, and
-  `evaluate_navigation`, which judges the run from its bag; and S4, the physics step (below).
+  `evaluate_navigation`, which judges the run from its bag; S4, the physics step (below); and
+  S5, command arbitration (below).
   S3a found that the collision monitor stops the robot for 10-40 s at a time at the mouths of
   the pick aisles and on a diagonal approach to the packing counter
   ([log](#ideas-and-decisions-log), 2026-11-16, stage S3a);
@@ -39,7 +40,10 @@ AMCL, occupancy grids, lifecycle managers or rosbag2, the
   diagonal approach to the packing counter still stalls; what to change there is the owner's
   decision. S4 compared physics steps of 1, 2 and 5 ms on the same drives and goals: Nav2
   reached every goal at every step, but at 2 and 5 ms the EKF's odometry fails, so the world
-  keeps 1 ms (log, 2026-11-28, stage S4). Next is S5 (`twist_mux` and a manual mode for teleop).
+  keeps 1 ms (log, 2026-11-28, stage S4). S5 put `twist_mux` in front of the collision monitor:
+  teleop overrides Nav2, both pass the safety fields, and while Nav2 runs the teleop window
+  drives in a manual mode capped at 0.3 m/s (log, 2026-11-29, stage S5). Next are Phase 3a's
+  acceptance runs over all 50 goals and its GIF (3a-runs).
   Phase 3 (navigation with keep-out and speed zones, safety) is planned in two parts, each with
   its own learning report, ADR, GIF and tag: Phase 3a, Nav2 navigation (stages S0-S5), then Phase 3b,
   warehouse rules, safety and robot revision C (stages S6a-S11). Phase 2 (warehouse world,
@@ -54,26 +58,28 @@ AMCL, occupancy grids, lifecycle managers or rosbag2, the
   written. Phases 0, 1 and 2 carry the tags `phase-0`, `phase-1` and `phase-2`. Still open: the
   Phase 1 demo GIF (recorded by the maintainer, Phase 1 report exercise 7) and the owner's own
   teleop map (Phase 2 report exercise 6).
-- **Last updated:** 2026-11-28
-- **What runs today** (on `main`): our own robot (revision B, safety yellow and
-  charcoal) drives by keyboard (the teleop window) through ros2_control, in an empty Gazebo world or in the
-  generated 30 x 20 m warehouse (`world:=warehouse`), inside the `/robot1` namespace, with a 360° lidar puck on its deck, an IMU and EKF odometry in RViz. The same launch file runs it on mock hardware
-  without a simulator. In the warehouse it maps with slam_toolbox (`localization:=slam`),
-  localizes on the saved map with AMCL (`localization:=amcl`), and with `navigation:=true` Nav2
-  drives it to a goal pose sent from the command line or RViz, whose navigation view shows the
-  costmaps, the path and the active safety field, or to a named location of the location
-  registry with `ros2 run warehouse_ops navigate`; command-line tools check a map
-  against the layout, drive scripted routes, measure localization and odometry against Gazebo's
-  ground truth from a bag, measure what a run costs the laptop and how fast Gazebo runs, and
-  drive a frozen set of goal poses with Nav2 and judge the run from its bag.
-  Gazebo runs with or without its window, and with a 1, 2 or 5 ms physics step for one launch.
-  Measured in Gazebo: sensor rates
-  10 / 100 / 50 Hz, 0 scanner self-hits, wheel odometry within 0.01 % of ground truth over
-  10 m, EKF within 0.09-0.42 %; the saved map lies within 0.043 m and 0.015° of the layout;
-  AMCL stays within 0.092 m of ground truth over a 7-minute, 175 m drive; the IMU noise is
-  within 3 % of `robot.yaml`; Nav2 reaches a goal 8.3 m away in under 10 s and stops within
-  0.07 m of it by ground truth, and reaches all of the first twenty goals of the frozen set
-  (three runs), 0.06 m from them on average, with no stop by the collision monitor over 0.8 s.
+- **Last updated:** 2026-11-29
+- **What runs today** (on `main`): our own robot (revision B, safety yellow and charcoal) drives by
+  keyboard (the teleop window) through ros2_control, in an empty Gazebo world or in the generated
+  30 x 20 m warehouse (`world:=warehouse`), inside the `/robot1` namespace, with a 360° lidar puck
+  on its deck, an IMU and EKF odometry in RViz. The same launch file runs it on mock hardware
+  without a simulator. In the warehouse it maps with slam_toolbox (`localization:=slam`), localizes
+  on the saved map with AMCL (`localization:=amcl`), and with `navigation:=true` Nav2 drives it to
+  a goal pose sent from the command line or RViz, whose navigation view shows the costmaps, the
+  path and the active safety field, or to a named location of the location registry with `ros2 run
+  warehouse_ops navigate`; teleop overrides Nav2 through `twist_mux`, checked by the same safety
+  fields, at 0.3 m/s at most while Nav2 runs; command-line tools check a map against the layout,
+  drive scripted routes, measure localization and odometry against Gazebo's ground truth from a
+  bag, measure what a run costs the laptop and how fast Gazebo runs, drive a frozen set of goal
+  poses with Nav2 and judge the run from its bag, and override a goal by teleop and judge the stop
+  and the hand-back to Nav2. Gazebo runs with or without its window, and with a 1, 2 or 5 ms
+  physics step for one launch. Measured in Gazebo: sensor rates 10 / 100 / 50 Hz, 0 scanner
+  self-hits, wheel odometry within 0.01 % of ground truth over 10 m, EKF within 0.09-0.42 %; the
+  saved map lies within 0.043 m and 0.015° of the layout; AMCL stays within 0.092 m of ground truth
+  over a 7-minute, 175 m drive; the IMU noise is within 3 % of `robot.yaml`; Nav2 reaches a goal
+  8.3 m away in under 10 s and stops within 0.07 m of it by ground truth, and reaches all of the
+  first twenty goals of the frozen set (three runs), 0.06 m from them on average, with no stop by
+  the collision monitor over 0.8 s.
 - **How changes are checked (since 2026-11-07):** there are no automated tests, lint checks or
   CI, and every commit goes straight to `main`, without branches or pull requests
   ([ADR-008](decisions/ADR-008-develop-on-main-without-automated-tests.md)). A change is checked by
@@ -86,7 +92,7 @@ AMCL, occupancy grids, lifecycle managers or rosbag2, the
 | M0 Foundation | 0 | Repository, lint gates, CI, dev containers, ADRs | **done** ([report](phase-reports/phase-00-foundation.md)); tag `phase-0` (annotated, on 73820c9, 2026-11-05, also on `origin`); its CI and lint gates removed on 2026-11-07 (ADR-008) |
 | M1 Core AMR (`v1.0.0`) | 1 | Robot description, ros2_control drive, lidar + IMU, EKF, first drive in Gazebo | **done**, merged 2026-11-05 ([report](phase-reports/phase-01-robot-description.md)); tag `phase-1` on 14cb789, the merge of pull request #2; demo GIF pending |
 | | 2 | Warehouse world generated from a layout file, mapping, localization | **done** 2026-11-08 ([report](phase-reports/phase-02-warehouse-world.md)); tag `phase-2` on 7da18a4 |
-| | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **in progress** (since 2026-11-13; stages S0, S1, S2a, S2b, S3a, S3b and S4 of S0-S5 done, with the stall fix between S3b and S4; S5 next) |
+| | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **in progress** (since 2026-11-13; stages S0-S5 done, with the stall fix between S3b and S4; the acceptance runs, 3a-runs, next) |
 | | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | planned |
 | | 4a | Interfaces + behaviour-tree task executor | planned |
 | | 4b | Order manager, order generator, KPIs | planned |
@@ -329,7 +335,8 @@ has a `wh_shell` function for that).
 - **What it is:** Nav2 1.3.13 for one robot, in the robot scope (plan D20): give it a goal pose
   on the map and it plans a path, follows it and stops there. Stages S2a and S2b of Phase 3a;
   S3a added a command line for named locations ([below](#navigation-command-line-warehouse_ops-since-2026-11-16)),
-  and later stages add twist_mux, zones and the corner lidars.
+  S5 twist_mux in front of the collision monitor ([below](#command-arbitration-twist_mux-and-the-manual-mode-since-2026-11-29)),
+  and later stages add zones and the corner lidars.
 - **What it does:** `navigation:=true` starts one process per robot, `/robot1/nav2_container`
   (a `component_container_isolated`), and loads into it AMCL and its lifecycle manager (from
   `localization.launch.py`, whose new `container` argument makes them components) and the ten
@@ -375,8 +382,9 @@ has a `wh_shell` function for that).
   Or click a goal with RViz's "2D Goal Pose". Read the configuration back from the running
   nodes rather than from the file: the README's
   [Checking Nav2 by hand](../src/warehouse_navigation/README.md#checking-nav2-by-hand) lists the
-  commands, run with the robot standing and without RViz. Until S5, cancel a goal before driving
-  by hand: teleop and Nav2 both publish on `cmd_vel`.
+  commands, run with the robot standing and without RViz. Teleop overrides Nav2 through
+  twist_mux; cancel a goal before driving by hand for longer than a few seconds, or the progress
+  checker fails it.
 - **Where it lives:** `warehouse_navigation/` (`config/nav2_params.yaml`, `behavior_trees/`,
   `launch/navigation.launch.py`, `launch/localization.launch.py`); the README's "Navigation with
   Nav2" section explains what runs, the velocity chain, the parameter route, the trees and the
@@ -422,33 +430,85 @@ has a `wh_shell` function for that).
   ros2 run warehouse_ops navigate --pose 8.2 1.5 0                  # x and y in m, yaw in rad
   ```
 
-  Until S5, stop `navigate` (Ctrl-C) before driving by hand: teleop and Nav2 both publish on
-  `cmd_vel`.
+  Teleop overrides Nav2 through twist_mux while a goal runs; stop `navigate` (Ctrl-C) before
+  driving by hand for longer than a few seconds, or the progress checker fails the goal.
 - **Where it lives:** `warehouse_ops/` (`warehouse_ops/navigate.py`, `warehouse_ops/locations.py`);
   its README explains every option, the checks before the first goal and the localizer trap,
   the error codes, the exit codes and how Ctrl-C works.
 
+### Command arbitration (`twist_mux`) and the manual mode (since 2026-11-29)
+
+- **What it is:** one path for every motion command (stage S5 of Phase 3a, plan P3-D13 and
+  P3-D14): teleop and Nav2 both send to `twist_mux`, which forwards teleop's commands over
+  Nav2's. With navigation its output goes to Nav2's collision monitor, so the safety fields check
+  teleop's commands as well as Nav2's. While Nav2 runs, the teleop window drives in a manual mode
+  capped at 0.3 m/s (the owner's answer Q2 (b)).
+- **What it does:** `robot.launch.py` starts `twist_mux` in the robot's namespace for every
+  hardware, configured by `warehouse_bringup/config/twist_mux.yaml`: `cmd_vel_teleop` with
+  priority 100 over Nav2's `cmd_vel_smoothed` with priority 10, both with a 0.5 s timeout,
+  stamped. Its output is remapped to `cmd_vel` without navigation and to `cmd_vel_mux` with it,
+  and the collision monitor reads `cmd_vel_mux`. Teleop takes the robot with its first command,
+  and Nav2 drives on half a second after teleop's last one. The teleop window publishes on
+  `cmd_vel_teleop` (reliable, keep last 1), never reverses faster than 0.3 m/s
+  (`max_reverse_speed`), and while Nav2's collision monitor exists in its namespace caps forward
+  and reverse at 0.3 m/s (`manual_mode_speed`); its top line says which mode is on. Before it
+  sends anything, it waits until its view of the ROS graph has stopped changing for 3 s, so
+  that slow DDS discovery does not make it miss Nav2 or take Gazebo for mock hardware.
+  `--ros-args -r cmd_vel_teleop:=cmd_vel` bypasses the mux and the monitor, for when the
+  monitor is not active (Nav2's start-up, a bond reset), when teleop through the mux does
+  nothing. `drive_route --cmd-topic` picks its topic and refuses `cmd_vel` while the collision
+  monitor runs; `safety_scenarios mux_override` measures an override. Measured in headless Gazebo on
+  2026-11-29: 2 s of teleop zero commands during a goal, starting at 0.96 m/s, stopped the robot
+  in 0.72 s (limit 0.8 s), Nav2's commands reached the base again 0.53 s after the last one
+  (limit 0.7 s), and the goal succeeded; at its top speed of 1.20 m/s the window sent 0.30 m/s
+  with Nav2 and 1.20 m/s without, -0.30 m/s backward in both; holding ↑ for 2 s during a goal
+  drove the robot at 0.300 m/s, then Nav2 drove on; goals 1-20 with twist_mux in the chain:
+  20 of 20 in two runs, 6 of 6 checks each, held command age p99.9 0.081 and
+  0.082 s, at most 0.082 s, as in S4; RTF 1.000 and 0.998. Run 1 held the robot 10.1 s at goal
+  10, the stall the stall fix left open (a straight approach towards a wall, here 0.70 m from the
+  goal), before a recovery; run 2 held it 0.7 s there, as every earlier run did; twist_mux itself uses about 0.05 cores.
+- **How to use it:**
+
+  ```bash
+  ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
+  # in a second terminal, the robot at its spawn: an override, judged from its own bag
+  ros2 run warehouse_system_tests safety_scenarios mux_override
+  # the teleop window, in its manual mode; in a third terminal a goal, and while the robot
+  # drives, hold the up arrow for 2 s: teleop drives at 0.3 m/s, then Nav2 drives on
+  ros2 run warehouse_bringup teleop_window
+  ros2 run warehouse_ops navigate --to spawn_robot1
+  ```
+
+  `drive_route --cmd-topic cmd_vel_teleop` drives a route through the mux. The
+  `warehouse_navigation` README's check H8 reads the chain back from the running system.
+- **Where it lives:** `warehouse_bringup/` (`config/twist_mux.yaml`, `launch/robot.launch.py`,
+  the teleop window in `warehouse_bringup/`; README "Driving with teleop"),
+  `warehouse_navigation/config/nav2_params.yaml` (the monitor's input; README check H8),
+  `warehouse_system_tests/` (`route_driver.py`, `safety_scenarios.py`).
+
 ### Simulation bring-up (`warehouse_bringup`)
 
 - **What it is:** the top-level launch files, the entry point of every demo.
-- **What it does:** `sim.launch.py` starts Gazebo, one robot in its namespace and RViz, and
-  sets `use_sim_time` for all of them; with `hardware:=mock` it runs the same robot stack on
-  mock hardware, without a simulator. `robot.launch.py` is the robot itself:
-  `robot_state_publisher`, the controller manager, the three controllers and the EKF inside
-  `/<namespace>`, with the robot's transforms on `/<namespace>/tf`. It sets `use_sim_time` and
-  an absolute namespace itself, so it also runs on its own next to `gazebo.launch.py` or
-  inside a fleet launch (Phase 9). `localization:=slam` adds slam_toolbox to the robot;
-  `localization:=amcl` adds AMCL to the robot and the map server (the `map:=` file, by default
-  the committed warehouse map) in the system scope. RViz then opens `map.rviz` (fixed frame
-  `map`) instead of `robot.rviz` (fixed frame `odom`). `navigation:=true` (since 2026-11-16) adds
-  Nav2 with AMCL in one container ([Nav2 navigation](#nav2-navigation-warehouse_navigation-since-2026-11-16)):
-  it implies `localization:=amcl`, refuses `slam`, and `params_file:=` swaps its parameter file.
-  RViz then opens `nav.rviz` (since 2026-11-16, stage S2b): the map, both costmaps, the path,
-  the footprint, the collision monitor's active field and the points it checks, the scan and
-  AMCL's particles, with the "2D Pose Estimate", "2D Goal Pose" and "Publish Point" tools on
-  relative topics and Nav2's own panel. `sim.launch.py` remaps `/goal_pose` and `/clicked_point`
-  into the namespace, as Nav2's own launch does for a namespaced RViz.
-  Mock hardware has no lidar, so it refuses all three before anything starts.
+- **What it does:** `sim.launch.py` starts Gazebo, one robot in its namespace and RViz, and sets
+  `use_sim_time` for all of them; with `hardware:=mock` it runs the same robot stack on mock
+  hardware, without a simulator. `robot.launch.py` is the robot itself: `robot_state_publisher`,
+  the controller manager, the three controllers, the EKF and (since 2026-11-29) `twist_mux`
+  ([Command arbitration](#command-arbitration-twist_mux-and-the-manual-mode-since-2026-11-29))
+  inside `/<namespace>`, with the robot's transforms on `/<namespace>/tf`. It sets `use_sim_time`
+  and an absolute namespace itself, so it also runs on its own next to `gazebo.launch.py` or inside
+  a fleet launch (Phase 9). `localization:=slam` adds slam_toolbox to the robot;
+  `localization:=amcl` adds AMCL to the robot and the map server (the `map:=` file, by default the
+  committed warehouse map) in the system scope. RViz then opens `map.rviz` (fixed frame `map`)
+  instead of `robot.rviz` (fixed frame `odom`). `navigation:=true` (since 2026-11-16) adds Nav2
+  with AMCL in one container ([Nav2
+  navigation](#nav2-navigation-warehouse_navigation-since-2026-11-16)): it implies
+  `localization:=amcl`, refuses `slam`, and `params_file:=` swaps its parameter file. RViz then
+  opens `nav.rviz` (since 2026-11-16, stage S2b): the map, both costmaps, the path, the footprint,
+  the collision monitor's active field and the points it checks, the scan and AMCL's particles,
+  with the "2D Pose Estimate", "2D Goal Pose" and "Publish Point" tools on relative topics and
+  Nav2's own panel. `sim.launch.py` remaps `/goal_pose` and `/clicked_point` into the namespace, as
+  Nav2's own launch does for a namespaced RViz. Mock hardware has no lidar, so it refuses all three
+  before anything starts.
 - **How to use it:** from `~/warehouse_ws`:
 
   ```bash
@@ -468,20 +528,26 @@ has a `wh_shell` function for that).
 
   Check a change with these commands and the others in
   [Checking the robot by hand](../src/warehouse_bringup/README.md#checking-the-robot-by-hand).
-- **Where it lives:** `warehouse_bringup/` (`launch/`, `rviz/robot.rviz`, `rviz/map.rviz`,
-  `rviz/nav.rviz`, README with every argument, each RViz view and the checks to run by hand).
+- **Where it lives:** `warehouse_bringup/` (`launch/`, `config/twist_mux.yaml`,
+  `rviz/robot.rviz`, `rviz/map.rviz`, `rviz/nav.rviz`, README with every argument, each RViz
+  view and the checks to run by hand).
 
 ### Keyboard teleoperation
 
 - **What it is:** driving the robot by keyboard. The teleop window of `warehouse_bringup`
   (since 2026-11-06) drives while a key is held and stops the moment it is released;
   `teleop_twist_keyboard` in a terminal, the Phase 1 demo, is the alternative without a desktop.
-- **What it does:** both publish `TwistStamped` commands on `/robot1/cmd_vel`, stamped with the
-  controller's clock (sim time in Gazebo), so `diff_drive_controller` brakes once the newest
-  command is 0.15 s old (`cmd_vel_timeout`; 0.5 s until 2026-11-06). The window needs no
-  arguments: its node starts in `/robot1`, and it chooses the clock itself (sim time as soon as
-  `/clock` has a publisher, wall time once the robot has listened 2 s without one). It publishes
-  only while the line at its top is green. The window sees key presses and releases: it publishes
+- **What it does:** both publish `TwistStamped` commands, stamped with the controller's clock
+  (sim time in Gazebo), so `diff_drive_controller` brakes once the newest command is 0.15 s old
+  (`cmd_vel_timeout`; 0.5 s until 2026-11-06). Since 2026-11-29 (stage S5) the window publishes
+  on `/robot1/cmd_vel_teleop`, `twist_mux`'s teleop input, which overrides Nav2
+  ([Command arbitration](#command-arbitration-twist_mux-and-the-manual-mode-since-2026-11-29));
+  before, both published on `/robot1/cmd_vel`. While Nav2 runs, the window is in its manual mode,
+  at most 0.3 m/s forward and backward, and it never reverses faster than 0.3 m/s. The window
+  needs no arguments: its node starts in `/robot1`, and it chooses the clock itself (sim time as
+  soon as `/clock` has a publisher, wall time once the robot has listened 2 s, the ROS graph has
+  stopped changing and nothing publishes `/clock`). It publishes only while the line at its top
+  is green. The window sees key presses and releases: it publishes
   at once, repeats the command at 20 Hz while a key is held, sends three zero commands over 0.1 s
   after the release and then nothing, and sends one zero command when it loses the keyboard
   (another window clicked, window closed, Ctrl-C). Its speeds start at 0.3 m/s and 0.6 rad/s, so
@@ -500,14 +566,15 @@ has a `wh_shell` function for that).
   ```bash
   ros2 run warehouse_bringup teleop_window                               # drives robot1
   ros2 run warehouse_bringup teleop_window --ros-args -r __ns:=/robot2   # another robot
-  # or, in a terminal without a desktop:
-  ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-    --ros-args -r __ns:=/robot1 -p stamped:=true -p use_sim_time:=true
+  # or, in a terminal without a desktop (through twist_mux; add -p speed:=0.3 while Nav2 runs):
+  ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r __ns:=/robot1 \
+    -r cmd_vel:=cmd_vel_teleop -p stamped:=true -p use_sim_time:=true
   ```
 
   In the window: click it, hold the arrows or W A S D to drive, Space stops. The line at its
-  top is green ("Ready") when the keys drive; amber while it looks for the robot or chooses the
-  clock (2 s at most once the robot is there); red when nothing listens on the topic it names
+  top is green ("Ready") when the keys drive, and says whether the manual mode is on; amber while
+  it looks at the ROS graph (until it has stopped changing for 3 s, at most 10 s, once the robot
+  is there) or chooses the clock; red when nothing listens on the topic it names
   (the simulation is not running, it runs with another `ROS_DOMAIN_ID`, or the robot is in
   another namespace, which it names when it finds it), or when it is on sim time and nothing
   publishes `/clock`. If the keys do nothing: click the window; read the line at the top; start
@@ -516,9 +583,9 @@ has a `wh_shell` function for that).
   teleop_twist_keyboard: `i` forward, `,` backward, `j`/`l` turn, `k` stop. Leave out
   `use_sim_time:=true` for `hardware:=mock`. Without it in Gazebo, the wall-clock stamps never
   look old and the robot keeps driving after you release the key (plan R1).
-- **Where it lives:** `warehouse_bringup/warehouse_bringup/` (`hold_to_drive.py`, the key logic,
-  and `connection.py`, the clock choice and the line at the top, both with no Qt and no ROS;
-  `teleop_window.py`, the window and its node), and
+- **Where it lives:** `warehouse_bringup/warehouse_bringup/` (`hold_to_drive.py`, the key logic
+  and the speed caps, and `connection.py`, the clock choice, the manual mode and the line at the
+  top, both with no Qt and no ROS; `teleop_window.py`, the window and its node), and
   `warehouse_bringup/README.md` ("Driving with teleop", with the keys, the status line, a
   checklist for keys that do nothing, parameters and measurements); `teleop_twist_keyboard` is
   an exec dependency of `warehouse_bringup`.
@@ -531,7 +598,9 @@ has a `wh_shell` function for that).
   its name.
 - **What it does:** `drive_route` drives a route of the location registry (`survey`, 176 m, the
   mapping run; `smoke`, 24 m) with commands at 20 Hz stamped in sim time, steering on ground
-  truth; `evaluate_localization` reads a bag and reports AMCL's error against ground truth, the
+  truth, on `cmd_vel` or (since 2026-11-29) the topic `--cmd-topic` names, such as
+  `cmd_vel_teleop` through twist_mux; it refuses `cmd_vel` while Nav2's collision monitor runs;
+  `evaluate_localization` reads a bag and reports AMCL's error against ground truth, the
   EKF's drift and the IMU noise, with a `[PASS]` or `[FAIL]` line per Phase 2 criterion, and with
   `--odometry` (since 2026-11-13) wheel odometry and the EKF against ground truth on every
   straight and every turn in place, judged with Phase 1's limits (1 % on straights of 10 m or
@@ -549,7 +618,10 @@ has a `wh_shell` function for that).
   held the robot (where it stood, the command held, its velocity band, the monitor's state),
   the command age the base holds, the monitor's delay, the events of the log, the zones from the
   layout's polygons (information until S6b) and the load, with a `[PASS]` or `[FAIL]` line for
-  each Phase 3a limit. Measured: the survey route at 0.4 m/s took
+  each Phase 3a limit. `safety_scenarios` (since 2026-11-29, stage S5) drives the robot into
+  safety situations and judges each case from a bag of its own; its first case, `mux_override`,
+  overrides a goal with 2 s of teleop zero commands and checks the stop, the hand-back to Nav2
+  and the goal. Measured: the survey route at 0.4 m/s took
   9 min 40 s of sim time, commands at 20.00 Hz; `evaluate_localization` on the acceptance bag
   passes 4 of 4 checks, and with `--odometry` 8 of 8 (wheels at most 0.005 %, EKF at most
   0.26 %); `map_timelapse` made the Phase 2 GIF (60 frames, 0.18 MB) in about 3 s;
@@ -568,6 +640,7 @@ has a `wh_shell` function for that).
   # with navigation:=true: three goals of the frozen set, then the verdict
   ros2 run warehouse_system_tests nav_benchmark --goals 3 --out bags/nav_try
   ros2 run warehouse_system_tests evaluate_navigation bags/nav_try --plot /tmp/nav.png
+  ros2 run warehouse_system_tests safety_scenarios mux_override             # a teleop override
   ```
 
   The package README says how to record the bags, and how to read the benchmark's output.
@@ -709,7 +782,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-11-08 | Phase 2 done. Its acceptance is reworded for local runs (plan §9 and ADR-008: `generate --check` and `preview` replace the tests; the map, AMCL and IMU limits are unchanged) and met. [ADR-007](decisions/ADR-007-generate-the-warehouse-from-one-layout.md) records the layout decision; the learning report and the mapping GIF (0.18 MB, made by `map_timelapse` from the mapping bag) are written | Every criterion is measured with the tools; the report teaches the phase with exercises run against the real system | done | [Phase 2 report](phase-reports/phase-02-warehouse-world.md) |
 | 2026-11-12 | Phase 3 in two parts, each closed by its own acceptance runs, learning report, ADR, GIF and tag: **Phase 3a, Nav2 navigation** (stages S0-S5, about 42 h; ADR-009, tag `phase-3a`), then **Phase 3b, warehouse rules, safety and robot revision C** (stages S6a-S11, about 31.5 h; ADR-010, tag `phase-3b`). The written acceptance is divided between them: the goal runs without zones, the command age and the physics step in 3a; zones, speed caps, safety fields and the goal runs with zones in 3b | The owner's answer to question Q6 of the Phase 3 plan (option b). Two finished, tagged parts of about 40 h each instead of one of about 75 h, and each report is written while its work is fresh; the split costs about 4.5 h | adopted | [Plan](PROJECT_PLAN.md), Phase 3 |
 | 2026-11-12 | Robot revision C: two low corner lidars at 0.17 m in a groove round the body, so the robot sees obstacles from 0.17 m up on every side. The tote on the tray, its self-filter (`laser_filters`), the loaded acceptance checks and the loaded AMCL margin move to Phase 4; Phase 3 installs no new package | Q1 (C). The puck's scan plane at 0.34 m passes over low obstacles; the corner pair covers every side, as diagonal safety scanners do on industrial AMRs. The tote waits for Phase 4, which carries totes, and nothing needs sudo now | planned (Phase 3b) | [Plan](PROJECT_PLAN.md) §2.6 (Rev C) |
-| 2026-11-12 | Teleop and Nav2 share the robot through `twist_mux`, in front of the collision monitor: teleop (priority 100) overrides Nav2 (priority 10), and both pass the same safety fields. While navigation runs, the teleop window drives in a manual mode capped at 0.3 m/s, and it never reverses faster than 0.3 m/s, the base's limit | Q2 (b). Commercial AMRs are driven by hand in a reduced-speed mode with their safety fields active; 0.3 m/s is the lowest zone cap, so manual driving keeps every zone's limit. The price: while Nav2's collision monitor is inactive, teleop does nothing (an unprotected bypass will be documented) | planned (Phase 3a) | [Plan](PROJECT_PLAN.md) §2.6 |
+| 2026-11-12 | Teleop and Nav2 share the robot through `twist_mux`, in front of the collision monitor: teleop (priority 100) overrides Nav2 (priority 10), and both pass the same safety fields. While navigation runs, the teleop window drives in a manual mode capped at 0.3 m/s, and it never reverses faster than 0.3 m/s, the base's limit | Q2 (b). Commercial AMRs are driven by hand in a reduced-speed mode with their safety fields active; 0.3 m/s is the lowest zone cap, so manual driving keeps every zone's limit. The price: while Nav2's collision monitor is inactive, teleop does nothing (an unprotected bypass will be documented) | adopted (2026-11-29, stage S5) | [Plan](PROJECT_PLAN.md) §2.6 |
 | 2026-11-12 | Keep-out zones as two masks that nest: for the planner, a lethal core 0.65 m round each zone with a 0.30 m cost ramp beyond it; for the controller, each zone grown by 0.10 m; the dock-bar boxes in both. The six filter servers run once, in the system scope, under their own lifecycle manager, apart from the map's; this amends plan D20 and D22 | Q3 (a). Paths keep off the core, so tracking error does not cost goals, while the controller's footprint check still stops the robot at a zone; a failing filter server must not reset the map that AMCL uses | planned (Phase 3b) | [Plan](PROJECT_PLAN.md) D20, D22 |
 | 2026-11-12 | No checker tool for Phase 3's configuration: each stage reads the running system back by hand (`ros2 param get`, `ros2 topic info -v`, `ros2 lifecycle get`, `ros2 topic echo`), from a list the `warehouse_navigation` README will keep. `masks --report` stays, and the safety-field derivation is a printed table. On 2026-11-13 the owner accepted the sha256 of the mask cells that `masks --report` prints as the by-hand check of the masks | Q4 (c), and ADR-008: a change is checked by running the system. The price: a costmap left on silent defaults is caught only if the stage runs its checks | adopted | [ADR-008](decisions/ADR-008-develop-on-main-without-automated-tests.md) |
 | 2026-11-12 | Phase 3 settles the physics step for Phase 9: Phase 3a measures 1, 2 and 5 ms steps and adopts the largest that passes; every comparison in Phase 3 uses three drives per condition | Q5 (a). Three robots with Nav2 run at a real-time factor of 0.59-0.68 at today's 1 ms step; one drive's largest AMCL error varies by about 37 mm, so one run per condition decides nothing | done (2026-11-28, stage S4: 1 ms kept) | [PC assessment](research/PC_ASSESSMENT.md), plan R3 |
@@ -723,6 +796,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-11-17 | Stage S3b, the navigation benchmark. `goal_set` writes the frozen goal set `warehouse_50.yaml` from the source tree (layout, robot, the committed SLAM map), as `generate` does, and rewrites it only when its text changes. Its rules: a free 0.556 m goal circle in the SLAM map and in `rasterize`'s ideal map, measured exactly to the nearest occupied or unknown cell; at least 0.95 m from every keepout zone's true polygon (the 0.65 m planning core and the 0.30 m ramp of Phase 3b); in the free space of the robot centre connected to the spawn, in both maps and without the cores; 3 m from the goal before; a uniform yaw. Candidates come from `random.Random(1).random()`, are rounded before they are checked and are written with fixed decimals; the header lists the inputs' sha256. `nav_benchmark` waits for Nav2 as `navigate` does and never publishes an initial pose; it runs on the wall clock and takes sim time from ground truth's stamps; it starts `ros2 bag record` (after Nav2 is active, `--use-sim-time`, no `/clock`, no scans, plan §3.6's topics plus the `navigate_to_pose` action status, a hidden topic) and `measure_load --duration 0` (new: until stopped) in sessions of their own, and stops them with SIGTERM; the bag folder is the run folder, with `results.json` (per goal, and the run's configuration read from the nodes) next to the MCAP file; each goal has a timeout of 60 s + 4 s per metre, in sim time. `evaluate_navigation` cuts the bag into goal windows by the action status and judges the Phase 3a limits: at least 96 % of the goals sent (48 of 50), held command age p99.9 under 0.12 s and never over 0.15 s, no base timeout while the held command is not zero, RTF at least 0.95, and the run rules. It also measures the collision monitor's holds per goal: inputs that are not zero, matched by stamp to a zero or missing output | Plan S3b and P3-D22: every later stage compares on the same goals, so the set must not change with the masks or with a run. The owner chose to record S3a's stalls as the baseline before fixing them (2026-11-17), so the evaluator measures the holds the fix will be judged on. The action status puts goal windows and results in the bag itself, so a bag can be judged, and checked, without `results.json`; `/rosout` is transient local, so events are counted per goal window. Measured: two `goal_set` runs wrote the same bytes (sha256 8df04cec…), 50 goals from 120 candidates, the tightest 0.580 m clear in the SLAM map and 1.03 m from a keepout zone. The baseline (goals 1-10, 5 min, a 45 MB bag) passed 6 of 6 checks: 10 of 10 goals, 0.032-0.095 m from their poses; held command age p99.9 0.081 s, at most 0.082 s; no base timeout while moving; RTF 1.000. The monitor held the robot for 62.0 s of 283.4 s: 9.0 + 10.2 s at the north mouth of aisle 3 and 41.2 s at the west end of the cross aisle, each time while the smoother asked for 0.5-0.95 m/s (band `fast`) and the robot stood. A separate reading of the bag gave the same numbers. A Ctrl-C during a goal at 1.0 m/s: Nav2 confirmed the cancel in 24 ms, exit code 130 after 1.8 s, and the bag, readable, ends with the robot standing | done | [warehouse_system_tests](../src/warehouse_system_tests/README.md#the-navigation-benchmark) |
 | 2026-11-17 | The stall fix, between stages S3b and S4: three values of Regulated Pure Pursuit in `nav2_params.yaml`, so that it asks for 0.5 m/s or less in tight curves and close to obstacles. `regulated_linear_scaling_min_radius` 1.0 → 2.5 m: a curve of radius R below 2.5 m is driven at 1.0 m/s × R / 2.5, not below RPP's floor of 0.25 m/s, so every curve tighter than 1.25 m at 0.5 m/s or less. `cost_scaling_dist` 0.6 → 0.7 m and `cost_scaling_gain` 1.0 → 0.5: within 0.7 m of an obstacle at most 0.5 m/s (RPP sees an obstacle only through the cost under the robot, which is 0 beyond the inflation radius of 0.70 m). The safety fields, the rest of the collision monitor, the velocity smoother (still open loop), the progress and goal checkers, the costmaps, the planner, the trees and AMCL are unchanged. Tried on goals 1-10 and not taken: a 2.0 m radius with RPP's slow-down for the goal over 1.0 m instead of 0.6 m (a 20.7 s hold remained); the smoother in closed loop (no long hold, but the robot accelerated at 0.15 m/s², braked at 0.30 m/s² and overshot goals by up to 0.73 m); a 2.0 m radius with the cost scaling (holds up to 1.2 s, against one of 0.7 s with 2.5 m) | The owner's decision after S3b: speed settings only, no safety limit loosened; done when three runs of goals 1-20, each from a fresh launch with the robot at its spawn, reach every goal with no monitor hold over 2 s and pass the six checks. The S3b baseline held the robot still for 19-22 % of the goal time, up to 41 s at once: the monitor picks its field by the commanded speed, and while the `fast` field held the robot in a turn at an aisle mouth or near a row end, RPP kept asking for 0.5-0.95 m/s and the open-loop smoother passed that on, until the progress checker failed the controller. Measured in three runs of goals 1-20: 20 of 20 each, the longest hold 0.8 s, 6 of 6 checks, RTF 0.999-1.000. Goals 1-10 took 234.7-237.8 s against 283.4 s and 270.9 s before (with 62.0 s and 51.9 s of holds); the seven goals that stalled in neither S3b run took 3-4 % longer. Goals 11-20, not used to choose the values, held the robot for at most 0.4 s. A first run of goals 1-10 is void: a Wi-Fi network switch broke Nav2's bond with the collision monitor. Still open, outside the acceptance: on the diagonal approach from `pick_1_01` to `drop_pack_1` the robot stands at the packing counter for up to 19.4 s at a time (bands `fast`, `aisle` and `slow`). Speed settings could fix that only by slowing the end of every goal, so it waits for the owner's decision on the approach, the field shapes or the drop pose | adopted | [warehouse_system_tests](../src/warehouse_system_tests/README.md#measured-after-the-stall-fix), [warehouse_navigation](../src/warehouse_navigation/README.md#the-safety-fields) |
 | 2026-11-28 | Stage S4, the physics step: the world files keep **1 ms** (plan P3-D23). Each step had its own runs, each from a fresh launch with `physics_step:=` (1 ms too), headless, alone on the laptop, on the performance power profile: three drives of Phase 2's acceptance route (`localization:=amcl`, the survey at 0.5 m/s after 30 s standing, started 0.3 m, -0.3 m and 8° off) judged with `evaluate_localization --odometry`, one run of goals 1-20 with `nav_benchmark` and `evaluate_navigation`, and `measure_load` throughout. The rule, fixed before the runs (Q5 (a)), takes the largest step, 5 ms and then 2 ms, at which odometry stays under 1 % on every straight and 2 % on every turn of the three drives, the IMU's σ within ±20 %, AMCL passes against 1 ms, goals 1-20 at most one fewer than at 1 ms, and RTF at least 0.99. 5 ms fails on odometry (the EKF's worst straight 10.8-13.2 % in each of five drives, against the 1 % limit) and on AMCL (no drive converged within 2 m); 2 ms fails on odometry (the EKF's worst straight 1.075 % and 1.429 % in two of three drives) and on AMCL (one drive's error rose again to 0.111 m, so it converged only after 132.3 m). The IMU (σ 0.98-1.03 times `robot.yaml`'s), the goals (20 of 20 at every step) and the RTF (1.000 at every step) pass. MPPI, the stage's optional part, was not run | The odometry fails because of the controllers' update stamps, not the physics: they follow `/clock` and fall one physics step early or late in 6-10 %, 12-30 % and 29-39 % of the 10 ms cycles at 1, 2 and 5 ms. `diff_drive_controller` divides 10 ms of wheel travel by the stamp interval, so the speed it reports, which the EKF integrates, reads high: +0.07 to +0.14 %, +0.33 to +1.14 % and +10.3 to +12.5 % against ground truth. The wheel odometry's own pose stayed within 0.04 %. AMCL is tuned for odometry that drifts 0.03 %, so at 5 ms it was off by up to 0.76-1.27 m; Nav2 still reached all 20 goals by AMCL's estimate, but stopped up to 0.315 m from them by ground truth (0.150 m at 1 ms). What a larger step would save, measured with Nav2: 1.28 cores at 5 ms and 1.77 at 2 ms against 2.96 at 1 ms. It first needs a speed that does not depend on those stamps (candidates, not tried: `diff_drive_controller`'s `position_feedback: false`, or the EKF fusing the wheel odometry's pose); until then Phase 9 starts from S4's table. The repeat rule added two drives at 5 ms, whose first three maxima lay 0.48 m apart (1 ms: 0.017 m, 2 ms: 0.025 m). Four drives did not count and were repeated: a mistake in the run script, Gazebo stopped twice by another simulation on the laptop, and other programs using up to 8.9 cores | adopted | [warehouse_gazebo](../src/warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared) |
+| 2026-11-29 | Stage S5, command arbitration and the manual mode. `robot.launch.py` starts `twist_mux` (4.5.0) in the robot's namespace for every hardware itself, because the packaged launch file's absolute `/cmd_vel_out` remap never matches inside `/robot1`, with `config/twist_mux.yaml`: teleop's `cmd_vel_teleop` (priority 100) over Nav2's `cmd_vel_smoothed` (priority 10), timeouts 0.5 s, stamped, on the node's sim-time clock. Its output is `cmd_vel` without navigation and `cmd_vel_mux` with it, and the collision monitor reads `cmd_vel_mux`. The teleop window publishes on `cmd_vel_teleop` (reliable, keep last 1), never reverses faster than 0.3 m/s (`max_reverse_speed`) and, while Nav2's collision monitor exists in its namespace, drives forward and backward at 0.3 m/s at most (`manual_mode_speed`, the manual mode); its top line says which mode is on. `-r cmd_vel_teleop:=cmd_vel` is the documented, unprotected bypass for when the monitor is inactive. `drive_route --cmd-topic` (default `cmd_vel`) refuses `cmd_vel` while the monitor runs. `safety_scenarios` is new, with its first case `mux_override` | Plan P3-D13, P3-D14 and P3-D36, the owner's answer Q2 (b): the collision monitor checks only what passes through it, so teleop goes through the mux in front of it, the same way in every mode. Found while checking: DDS discovery tells a new node the other nodes' names 1-4 s after it starts, later than their endpoints. The first refusal check (the node name, 3 s after the start) missed the monitor, and drive_route drove the smoke route on `cmd_vel` next to Nav2; the window, deciding after a fixed 2 s, once went green with the manual mode off 0.2 s before it saw the monitor, and took Gazebo for mock hardware, stamping one second of commands with wall time. Now drive_route waits until the nodes behind its topic's endpoints are named and also counts the monitor's `get_state` service, and the window decides only once the graph has stopped changing for 3 s. twist_mux's and `diff_drive_controller`'s subscriptions are best effort (their code asks for the system default QoS, which Fast DDS makes best effort), so H8 cannot show every endpoint reliable as the plan expected; every publisher is reliable. Measured in headless Gazebo, 1 ms, on the performance power profile: H1, H3, H5 and H8 printed the README's values (H5: the monitor reads `cmd_vel_mux`); `mux_override`, the override started at 0.94 m/s by ground truth: the robot stood 0.72 s after the first zero command (limit 0.8 s), Nav2's commands reached `cmd_vel` again 0.53 s after the last one (limit 0.7 s), none reached it during the override, and the goal succeeded; with the window at its top speed of 1.20 m/s, holding the up arrow sent 0.30 m/s with Nav2 and 1.20 m/s without, the down arrow -0.30 m/s both ways; `drive_route` with Nav2 refused `cmd_vel` (exit 2, nothing sent) and drove the smoke route through `cmd_vel_teleop`; without Nav2 it drove Phase 2's acceptance drive on `cmd_vel` (175.6 m in 7 min 12 s, 0.02 m from the last waypoint; `evaluate_localization --odometry` 8 of 8, AMCL within 0.075 m); the plan's "See it": during `navigate --to pick_4_07` the window held the up arrow for 2 s, the robot drove 0.300 m/s, Nav2's commands reached the base 0.55 s after the window's last one and the goal succeeded; goals 1-20 with the mux in the chain: 20 of 20 in two runs, 6 of 6 checks each, held command age p99.9 0.081 and 0.082 s, at most 0.082 s, as in S4's 1 ms run (0.081 / 0.082 s), RTF 1.000 and 0.998; twist_mux passed on every one of Nav2's commands within 2 ms (99 % within 1 ms) and costs 0.07 cores, and the monitor's delay stayed at 20 ms median. Run 1 held the robot 10.1 s at goal 10, the tightest goal of the set next to the south wall, before a recovery: the stall the stall fix left open, a straight approach towards a wall (it stopped 0.70 m from the goal, outside RPP's 0.6 m slow-down for the goal, so the open-loop smoother kept band `fast`). In all ten earlier runs of goals 1-20 the longest hold was at that goal too, 0.4-0.8 s, and run 2 held it 0.7 s there | adopted | [warehouse_bringup](../src/warehouse_bringup/README.md#driving-with-teleop), [warehouse_navigation](../src/warehouse_navigation/README.md#checking-nav2-by-hand), [warehouse_system_tests](../src/warehouse_system_tests/README.md#safety-scenarios) |
 
 ## Planned features
 
@@ -733,7 +807,9 @@ Short list per milestone; details and acceptance criteria are in the plan. All *
     [exercise 7 of the Phase 1 report](phase-reports/phase-01-robot-description.md#exercise-7-run-the-demo-with-windows-and-record-the-gif)).
   - The rest of Phase 3a (Nav2 itself runs since S2a, its RViz view and the checks by hand since
     S2b, the command line for named locations since S3a, the benchmark since S3b, the stall fix
-    since 2026-11-17, the physics step decided in S4): twist_mux and a manual mode for teleop (S5).
+    since 2026-11-17, the physics step decided in S4, twist_mux and the manual mode since S5):
+    the acceptance runs over all 50 goals and the GIF (3a-runs), the documents with ADR-009 and
+    the learning report (3a-docs), the review and the tag `phase-3a` (3a-close).
     Phase 3b: keep-out and speed zones, the safety fields measured, and robot revision C.
   - Custom interfaces and a behaviour-tree task executor (Phase 4a).
   - Order manager, order generator and KPI tracking (Phase 4b).

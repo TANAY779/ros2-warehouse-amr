@@ -237,7 +237,7 @@ class Recording:
     topics: dict
     available: frozenset
     truth: Truth
-    commands: dict               # role ('cmd_vel', 'smoothed', 'mux', 'nav') -> Commands
+    commands: dict               # role ('cmd_vel', 'smoothed', 'mux', 'nav', 'teleop') -> Commands
     states: tuple                # (recv, action_type, polygon_name) of collision_monitor_state
     speed_limits: tuple          # (recv, percentage, speed_limit)
     rosout: tuple                # (recv, level, logger name, message)
@@ -249,7 +249,8 @@ def topics_for(namespace):
     ns = '/' + namespace.strip('/')
     return {'truth': f'{ns}/ground_truth/odom', 'cmd_vel': f'{ns}/cmd_vel',
             'smoothed': f'{ns}/cmd_vel_smoothed', 'mux': f'{ns}/cmd_vel_mux',
-            'nav': f'{ns}/cmd_vel_nav', 'state': f'{ns}/collision_monitor_state',
+            'nav': f'{ns}/cmd_vel_nav', 'teleop': f'{ns}/cmd_vel_teleop',
+            'state': f'{ns}/collision_monitor_state',
             'speed_limit': f'{ns}/speed_limit', 'status': f'{ns}/navigate_to_pose/_action/status',
             'rosout': '/rosout'}
 
@@ -273,7 +274,7 @@ def read_recording(path, namespace='robot1'):
         raise BagError(f'{path} has no {" and no ".join(missing)} (it has: '
                        f'{", ".join(sorted(available)) or "no topics"})')
     role_of = {topic: role for role, topic in topics.items()}
-    truth, commands = [], {'cmd_vel': [], 'smoothed': [], 'mux': [], 'nav': []}
+    truth, commands = [], {'cmd_vel': [], 'smoothed': [], 'mux': [], 'nav': [], 'teleop': []}
     states, limits, rosout, status = [], [], [], {}
     for topic, message, time_ns in bags.read(path, set(topics.values())):
         role = role_of[topic]
@@ -940,7 +941,7 @@ def _command_lines(evaluation):
                      f'{int(np.count_nonzero(ages > AGE_MAX_LIMIT))} over {AGE_MAX_LIMIT:.2f} s')
     role, delays = evaluation.delay_input, evaluation.delays
     note = ('' if role == 'mux' else
-            f' ({rec.topics["mux"]} does not exist until stage S5, so measured from '
+            f' (the bag has no {rec.topics["mux"]}, recorded before stage S5, so measured from '
             f'{rec.topics["smoothed"]})')
     if len(delays):
         lines.append(f'  monitor delay, receive on cmd_vel minus receive on its input for the '

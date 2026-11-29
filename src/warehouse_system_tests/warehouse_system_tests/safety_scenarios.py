@@ -1,0 +1,749 @@
+# Copyright 2026 Tanay Baisware
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Drive the robot into safety situations in Gazebo, and judge each from its own bag (plan §3.4).
+
+Usage::
+
+    ros2 run warehouse_system_tests safety_scenarios mux_override [--goal LOCATION]
+        [--out DIR] [--namespace robot1]
+    ros2 run warehouse_system_tests safety_scenarios --list
+
+A test tool for the simulation, like nav_benchmark: it reads Gazebo's ground truth, so it is
+never part of the robot stack (plan P2-D11, P3-D21). Each case records its own bag
+(``ros2 bag record --use-sim-time`` into DIR/<case>), runs, stops the recorder and is judged
+from the bag, with a [PASS] or [FAIL] line per limit; the run ends with one line per case, and
+DIR/results.json keeps the numbers. CASES holds the cases. Stage S5 brings the first one; Phase
+3b adds the others of plan §3.4 (coverage in S7, turn_in_place in S8a, stopping and dropped_box
+in S8b), which spawn test bodies round the robot.
+
+**mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back. With
+``sim.launch.py world:=warehouse navigation:=true`` running and the robot standing:
+
+1. It sends a NavigateToPose goal to a named location of the location registry (default
+   pick_4_07, the plan's demo goal: a long drive from the spawn, mostly across open floor).
+2. Once ground truth shows the robot driving at TRIGGER_SPEED or faster, it publishes zero
+   commands on cmd_vel_teleop at 20 Hz for 2 s, stamped in sim time, as the teleop window does
+   while Space is held. twist_mux gives them priority over Nav2's commands and the collision
+   monitor passes them to the base, so the robot brakes. The tool publishes on cmd_vel_teleop
+   itself, so the teleop window's speed caps play no part (plan S5).
+3. It waits for the goal's result: the override is shorter than the progress checker's 10 s,
+   so Nav2 drives on to the goal.
+
+Pass (plan S5): ground truth below 0.05 m/s within 0.8 s of the first zero command; Nav2's
+commands reach the base (cmd_vel) again at most 0.7 s after the last one; the goal succeeds.
+Nav2's commands are told from teleop's by their stamps: twist_mux and the collision monitor pass
+the stamp on unchanged, and the velocity smoother stamps each command with its own time.
+
+**Clocks.** The node runs on sim time, because its commands must carry the base's clock (plan
+R1); like drive_route it pays for every /clock message, about 0.3 of a core. Waits for ROS
+(answers, the recorder) are in wall-clock seconds, the goal's timeout in sim time.
+
+**Ctrl-C** (or SIGTERM): the first stops the case where it is: the goal is cancelled, the
+recorder stopped, and the tool exits with 130; a second one leaves at once, but the recorder is
+still stopped, so the bag stays readable.
+
+Exit codes: 0 every case passes; 1 a case fails or cannot run (Nav2 not ready, the recorder did
+not start, the robot never drove fast enough); 2 a usage error; 130 Ctrl-C.
+"""
+
+import argparse
+from dataclasses import dataclass
+from dataclasses import field
+import datetime
+import json
+import math
+import os
+import shutil
+import sys
+import time
+
+from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import TwistStamped
+from lifecycle_msgs.msg import State
+from lifecycle_msgs.srv import GetState
+from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
+from rclpy.action import ActionClient
+from rclpy.clock import Clock
+from rclpy.clock import ClockType
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.parameter import parameter_value_to_python
+from rclpy.parameter_client import AsyncParameterClient
+from rclpy.qos import DurabilityPolicy
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import QoSProfile
+from rclpy.qos import ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
+from rclpy.utilities import remove_ros_args
+from warehouse_system_tests import navigation_eval
+from warehouse_system_tests import ros_helpers as rh
+from warehouse_system_tests.nav_benchmark import AMCL_POSE_QOS
+from warehouse_system_tests.nav_benchmark import Child
+from warehouse_system_tests.nav_benchmark import CtrlC
+from warehouse_system_tests.nav_benchmark import describe_error
+from warehouse_system_tests.nav_benchmark import goal_timeout
+from warehouse_system_tests.nav_benchmark import STATUS_NAMES
+from warehouse_system_tests.route_driver import registry_path
+import yaml
+
+SCHEMA_VERSION = 1               # of results.json
+
+# Commands: like the teleop window, twist_mux's teleop input, 20 Hz, the command velocity QoS of
+# the ROS 2 engineering skill (reliable, volatile, keep last 1).
+TELEOP_TOPIC = 'cmd_vel_teleop'
+COMMAND_RATE = 20.0              # Hz
+COMMAND_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                         durability=DurabilityPolicy.VOLATILE)
+MUX_NODE = 'twist_mux'           # subscribes to cmd_vel_teleop (warehouse_bringup)
+
+# mux_override (plan S5).
+DEFAULT_GOAL = 'pick_4_07'       # the plan's demo goal (stage S5's See it, Phase 3a's GIF)
+# m/s by ground truth: the override starts once the robot drives this fast, near Nav2's top
+# speed of 1.0 m/s (velocity smoother), so the case tests the longest stop.
+TRIGGER_SPEED = 0.95
+TRIGGER_WAIT = 60.0              # s of sim time after the goal starts, for that speed
+OVERRIDE_TIME = 2.0              # s of zero commands: well under the progress checker's 10 s
+STOP_SPEED = 0.05                # m/s: below this the robot stands (plan S5)
+STOP_LIMIT = 0.8                 # s from the first zero command until the robot stands
+HANDBACK_LIMIT = 0.7             # s from the last zero command until Nav2 reaches the base
+# What the case records (relative to the namespace), plus /rosout.
+MUX_TOPICS = ('ground_truth/odom', 'cmd_vel', 'cmd_vel_mux', 'cmd_vel_smoothed', TELEOP_TOPIC,
+              'collision_monitor_state', 'navigate_to_pose/_action/status')
+
+# Waiting, in wall-clock seconds.
+READY_WAIT = 60.0                # for Nav2, AMCL, twist_mux and the monitor
+ANSWER_WAIT = 5.0                # for one service, action server or answer
+RECORDER_WAIT = 30.0             # for the recorder's bag folder and subscriptions
+# After the recorder has subscribed: DDS matches the publisher's end a moment later (drive_route's
+# wait_for_receiver explains it). The robot stands meanwhile.
+DISCOVERY_SETTLE = 3.0
+CLOCK_TIMEOUT = 10.0             # no new ground truth for this long: the simulation stopped
+CANCEL_WAIT = 10.0               # for a cancelled goal to end
+END_SETTLE = 1.0                 # after the goal's end, so the bag shows the robot standing
+SPIN_STEP = 0.1                  # the longest the tool waits before it looks for Ctrl-C again
+RECORDER_NODE = 'safety_scenarios_recorder'
+
+EXIT_PASSED = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_CTRL_C = 130
+
+
+class Interrupted(Exception):
+    """The first Ctrl-C: the case stops where it is."""
+
+
+class CaseError(Exception):
+    """The case cannot run on (Nav2 not ready, no recorder, ...); the message says why."""
+
+
+@dataclass
+class Check:
+    """One judged limit of a case: [PASS] or [FAIL] and the measured value."""
+
+    title: str
+    passed: bool
+    summary: str
+
+    def line(self):
+        return f'[{"PASS" if self.passed else "FAIL"}] {self.title}: {self.summary}'
+
+
+@dataclass
+class CaseResult:
+    """What a case found: its checks, information lines and numbers (for results.json)."""
+
+    name: str
+    bag: str = ''
+    checks: list = field(default_factory=list)
+    info: list = field(default_factory=list)
+    numbers: dict = field(default_factory=dict)
+    error: str = ''              # set when the case could not run to its end
+
+    @property
+    def passed(self):
+        return not self.error and bool(self.checks) and all(c.passed for c in self.checks)
+
+    def verdict(self):
+        if self.error:
+            return f'{self.name}: FAIL (did not run to its end: {self.error})'
+        passed = sum(check.passed for check in self.checks)
+        word = 'PASS' if self.passed else 'FAIL'
+        return f'{self.name}: {word} ({passed} of {len(self.checks)} checks)'
+
+    def document(self):
+        return {'case': self.name, 'bag': self.bag, 'passed': self.passed, 'error': self.error,
+                'checks': [{'title': c.title, 'passed': c.passed, 'summary': c.summary}
+                           for c in self.checks],
+                'info': self.info, 'numbers': self.numbers}
+
+
+def load_location(name, path=None):
+    """Return (x, y, yaw) of a named pose of the location registry; raise ValueError."""
+    path = path or registry_path()
+    with open(path) as stream:
+        poses = (yaml.safe_load(stream) or {}).get('poses') or {}
+    if name not in poses:
+        raise ValueError(f'no location {name!r} in {path}; `ros2 run warehouse_ops navigate '
+                         '--list` prints them')
+    entry = poses[name]
+    if entry.get('kind') == 'dock_docked':
+        raise ValueError(f'{name} is a docked pose: only the docking server drives there')
+    return float(entry['x']), float(entry['y']), float(entry['yaw'])
+
+
+def pose_message(x, y, yaw):
+    """Return a goal pose in the map frame (the stamp stays zero: the newest transform)."""
+    pose = PoseStamped()
+    pose.header.frame_id = 'map'
+    pose.pose.position.x = x
+    pose.pose.position.y = y
+    pose.pose.orientation.z = math.sin(yaw / 2.0)
+    pose.pose.orientation.w = math.cos(yaw / 2.0)
+    return pose
+
+
+# ----------------------------------------------------------------------------- the ROS side
+
+
+class Scenarios(Node):
+    """The ROS side: ground truth, the teleop publisher, Nav2's goal action and the recorder."""
+
+    def __init__(self, namespace, ctrl_c):
+        # Sim time: the commands must carry the base's clock (plan R1).
+        super().__init__('safety_scenarios', namespace=namespace,
+                         parameter_overrides=[Parameter('use_sim_time', value=True)])
+        self.ctrl_c = ctrl_c
+        self.prefix = self.get_namespace().rstrip('/') + '/'
+        self.truth = None
+        self.truth_arrived = time.monotonic()
+        self.amcl_pose = None
+        # Only the newest pose matters: sensor-data QoS, which also matches the bridge.
+        self.create_subscription(Odometry, 'ground_truth/odom', self._on_truth,
+                                 qos_profile_sensor_data)
+        self.create_subscription(PoseWithCovarianceStamped, 'amcl_pose',
+                                 lambda message: setattr(self, 'amcl_pose', message),
+                                 AMCL_POSE_QOS)
+        self.teleop = self.create_publisher(TwistStamped, TELEOP_TOPIC, COMMAND_QOS)
+        self.navigate = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.goal_handle = None          # the active goal, until it ends
+        self.recorder = None
+        self._state_clients = {}
+        # Every wait returns at least every SPIN_STEP, on the steady clock, so a Ctrl-C is seen
+        # even while the simulation stands.
+        self.create_timer(SPIN_STEP, lambda: None, clock=Clock(clock_type=ClockType.STEADY_TIME))
+
+    def _on_truth(self, message):
+        self.truth = message
+        self.truth_arrived = time.monotonic()
+
+    # Time, ground truth and waiting.
+
+    def now_s(self):
+        """Return the node's time in seconds: sim time."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def speed(self):
+        """Return the newest ground-truth speed [m/s]."""
+        twist = self.truth.twist.twist
+        return math.hypot(twist.linear.x, twist.linear.y)
+
+    def position(self):
+        pose = self.truth.pose.pose
+        return pose.position.x, pose.position.y
+
+    def check_clock(self):
+        """Raise CaseError if ground truth stopped arriving: the simulation stopped."""
+        if time.monotonic() - self.truth_arrived > CLOCK_TIMEOUT:
+            raise CaseError(f'no ground truth on {self.prefix}ground_truth/odom for '
+                            f'{CLOCK_TIMEOUT:g} s: is Gazebo paused or gone?')
+
+    def spin_until(self, condition, timeout, interruptible=True):
+        """Spin until condition() is true; False after ``timeout`` wall seconds."""
+        end = time.monotonic() + timeout
+        while not condition():
+            if interruptible and self.ctrl_c.pressed:
+                raise Interrupted
+            left = end - time.monotonic()
+            if left <= 0.0:
+                return False
+            rclpy.spin_once(self, timeout_sec=min(SPIN_STEP, left))
+        return True
+
+    # Readiness.
+
+    def wait_until_ready(self):
+        """Wait until AMCL, Nav2, the collision monitor and twist_mux are there; else CaseError."""
+        print(f'Checking AMCL, Nav2, the collision monitor and twist_mux in '
+              f'{self.get_namespace()} (for up to {READY_WAIT:g} s)')
+        checks = (self._ground_truth, lambda: self._active('amcl'), self._localized,
+                  lambda: self._active('bt_navigator'),
+                  lambda: self._active('collision_monitor'), self._action_server,
+                  self._mux_listens)
+        started = time.monotonic()
+        shown = None
+        while True:
+            missing = next((text for text in (check() for check in checks) if text), None)
+            if missing is None:
+                break
+            if time.monotonic() - started >= READY_WAIT:
+                raise CaseError(f'not ready after {READY_WAIT:g} s: {missing}')
+            if missing != shown:
+                print(f'  waiting ({time.monotonic() - started:.0f} s): {missing}')
+                shown = missing
+            self.spin_until(lambda: False, 0.5)
+        others = [f'{endpoint.node_namespace.rstrip("/")}/{endpoint.node_name}'
+                  for endpoint in self.get_publishers_info_by_topic(self.teleop.topic_name)
+                  if endpoint.node_name != self.get_name()]
+        if others:
+            raise CaseError(f'{", ".join(others)} also publishes on {self.teleop.topic_name}: '
+                            'close it (the teleop window?), the scenarios drive the robot '
+                            'themselves')
+        x, y = self.position()
+        print(f'Ready: ground truth x {x:.2f}, y {y:.2f}; {self.prefix}navigate_to_pose answers; '
+              f'{MUX_NODE} listens on {self.teleop.topic_name}')
+
+    def _ground_truth(self):
+        if not self.spin_until(lambda: self.truth is not None, ANSWER_WAIT):
+            return (f'no ground truth on {self.prefix}ground_truth/odom: is the simulation '
+                    "running in this shell's ROS domain "
+                    f"({os.environ.get('ROS_DOMAIN_ID', '0')})?")
+        return None
+
+    def _active(self, node):
+        client = self._state_clients.get(node)
+        if client is None:
+            client = self._state_clients[node] = self.create_client(GetState, f'{node}/get_state')
+        name = f'{self.prefix}{node}'
+        if not self.spin_until(client.service_is_ready, ANSWER_WAIT):
+            return (f'no answer from {name}/get_state: is the simulation running with '
+                    'navigation:=true?')
+        future = client.call_async(GetState.Request())
+        if not self.spin_until(future.done, ANSWER_WAIT):
+            client.remove_pending_request(future)
+            return f'{name} did not answer get_state within {ANSWER_WAIT:g} s'
+        state = future.result().current_state
+        if state.id != State.PRIMARY_STATE_ACTIVE:
+            return f'{name} is {state.label}, not active'
+        return None
+
+    def _localized(self):
+        if not self.spin_until(lambda: self.amcl_pose is not None, ANSWER_WAIT):
+            return f'{self.prefix}amcl is active but has not published amcl_pose yet'
+        return None
+
+    def _action_server(self):
+        if not self.spin_until(self.navigate.server_is_ready, ANSWER_WAIT):
+            return f'no action server {self.prefix}navigate_to_pose'
+        return None
+
+    def _mux_listens(self):
+        topic = self.teleop.topic_name
+        if not any(endpoint.node_name == MUX_NODE
+                   for endpoint in self.get_subscriptions_info_by_topic(topic)):
+            return f'{MUX_NODE} does not subscribe to {topic}: is the launch older than stage S5?'
+        return None
+
+    def parameters(self, node, names):
+        """Return {name: value} of a node's parameters, or {} if it does not answer."""
+        client = AsyncParameterClient(self, f'{self.prefix}{node}')
+        if not client.wait_for_services(timeout_sec=ANSWER_WAIT):
+            return {}
+        future = client.get_parameters(list(names))
+        if not self.spin_until(future.done, ANSWER_WAIT) or future.result() is None:
+            return {}
+        return dict(zip(names, (parameter_value_to_python(value)
+                                for value in future.result().values)))
+
+    # The recorder.
+
+    def start_recorder(self, bag, topics):
+        """Start ros2 bag record into ``bag``; return once it records (see nav_benchmark)."""
+        ros2 = shutil.which('ros2')
+        if ros2 is None:
+            raise CaseError('no ros2 command on PATH: source ROS 2 first')
+        names = [self.prefix + topic for topic in topics] + ['/rosout']
+        command = [ros2, 'bag', 'record', '--output', bag, '--use-sim-time',
+                   '--include-hidden-topics', '--disable-keyboard-controls',
+                   '--node-name', RECORDER_NODE, '--topics', *names]
+        print(f'Recording {len(names)} topics into {bag} (sim time)')
+        self.recorder = Child('recorder', command)
+        teleop = self.teleop.topic_name
+
+        def recording():
+            if not self.recorder.running():
+                raise CaseError(f'the recorder exited with code '
+                                f'{self.recorder.process.returncode}:\n{self.recorder.tail()}')
+            missing = [name for name in names if self.get_publishers_info_by_topic(name)
+                       and not any(endpoint.node_name == RECORDER_NODE for endpoint
+                                   in self.get_subscriptions_info_by_topic(name))]
+            # This node's own publisher must be matched with the recorder too, so the bag holds
+            # the first teleop command.
+            listed = self.get_subscriptions_info_by_topic(teleop)
+            return (os.path.isdir(bag) and not missing
+                    and self.teleop.get_subscription_count() >= len(listed))
+
+        if not self.spin_until(recording, RECORDER_WAIT):
+            raise CaseError(f'the recorder is not recording after {RECORDER_WAIT:g} s\n'
+                            f'{self.recorder.tail()}')
+        self.spin_until(lambda: False, DISCOVERY_SETTLE)
+
+    def stop_recorder(self, bag):
+        """Stop the recorder (SIGTERM closes the bag) and keep its log next to the bag."""
+        if self.recorder is None:
+            return
+        code = self.recorder.stop()
+        if os.path.isdir(bag):
+            self.recorder.write_log(os.path.join(os.path.dirname(bag),
+                                                 f'{os.path.basename(bag)}_recorder.log'))
+        if code != 0:
+            print(f'warning: the recorder exited with code {code}', file=sys.stderr)
+        self.recorder = None
+
+    # Commands and goals.
+
+    def publish_teleop(self, v=0.0, w=0.0):
+        """Publish one command on cmd_vel_teleop, stamped now in sim time; return its stamp."""
+        message = TwistStamped()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = 'base_footprint'
+        message.twist.linear.x = float(v)
+        message.twist.angular.z = float(w)
+        self.teleop.publish(message)
+        return rh.stamp_to_seconds(message.header.stamp)
+
+    def send_goal(self, x, y, yaw):
+        """Send a NavigateToPose goal; return the future of its result, or raise CaseError."""
+        goal = NavigateToPose.Goal()
+        goal.pose = pose_message(x, y, yaw)
+        future = self.navigate.send_goal_async(goal)
+        if not self.spin_until(future.done, ANSWER_WAIT):
+            raise CaseError(f'Nav2 did not answer the goal within {ANSWER_WAIT:g} s')
+        handle = future.result()
+        if not handle.accepted:
+            raise CaseError('Nav2 rejected the goal (its log says why)')
+        self.goal_handle = handle
+        return handle.get_result_async()
+
+    def cancel_goal(self):
+        """
+        Cancel the active goal, if any, and wait (bounded) until it has ended.
+
+        After a second Ctrl-C the cancel request goes out without the wait: leave at once.
+        """
+        handle, self.goal_handle = self.goal_handle, None
+        if handle is None:
+            return
+        result = handle.get_result_async()
+        if result.done():
+            return
+        handle.cancel_goal_async()
+        print('Cancelling the goal')
+        if self.ctrl_c.count >= 2:
+            return
+        if not self.spin_until(result.done, CANCEL_WAIT, interruptible=False):
+            print(f'warning: the goal had not ended {CANCEL_WAIT:g} s after the cancel request',
+                  file=sys.stderr)
+
+
+# ----------------------------------------------------------------------------- mux_override
+
+
+class MuxOverride:
+    """Teleop overrides Nav2 through twist_mux during a goal, then hands back (plan S5)."""
+
+    name = 'mux_override'
+    stage = 'S5'
+    summary = ('zero commands on cmd_vel_teleop at 20 Hz for 2 s during a goal: the robot stops, '
+               'Nav2 drives on afterwards')
+
+    def __init__(self, args):
+        self.goal_name = args.goal
+        self.goal = load_location(args.goal)     # ValueError: a usage error, before ROS starts
+
+    def run(self, node, bag):
+        """Run the case with ``node`` (Scenarios), recording into ``bag``; return CaseResult."""
+        result = CaseResult(self.name, bag=bag)
+        x, y, yaw = self.goal
+        print(f'\n{self.name}: a goal to {self.goal_name} (x {x:.2f}, y {y:.2f}); once the '
+              f'robot drives {TRIGGER_SPEED:g} m/s, zero commands on {node.teleop.topic_name} '
+              f'at {COMMAND_RATE:g} Hz for {OVERRIDE_TIME:g} s')
+        # Read back from the running mux, for the record (twist_mux.yaml sets them).
+        mux = node.parameters(MUX_NODE, ['topics.teleop.timeout', 'topics.teleop.priority',
+                                          'topics.navigation.priority'])
+        result.numbers['twist_mux'] = mux
+        print(f'  {MUX_NODE} reads: ' + (', '.join(f'{key} {value}' for key, value in mux.items())
+                                         or 'no answer to get_parameters'))
+        node.start_recorder(bag, MUX_TOPICS)
+        start_x, start_y = node.position()
+        result_future = node.send_goal(x, y, yaw)
+        started = node.now_s()
+        timeout = goal_timeout(math.dist((start_x, start_y), (x, y)))
+        print(f'  goal accepted at {started:.3f} s (sim time); timeout {timeout:.0f} s')
+
+        # 1. Wait until the robot drives fast enough.
+        def fast_or_done():
+            node.check_clock()
+            return result_future.done() or node.speed() >= TRIGGER_SPEED \
+                or node.now_s() - started > TRIGGER_WAIT
+        node.spin_until(fast_or_done, TRIGGER_WAIT * 3)
+        if result_future.done() or node.speed() < TRIGGER_SPEED:
+            raise CaseError(f'the robot did not reach {TRIGGER_SPEED:g} m/s within '
+                            f'{TRIGGER_WAIT:g} s of the goal: no override sent (choose a goal '
+                            'with a straight stretch of open floor on the way)')
+        trigger_speed = node.speed()
+        print(f'  driving {trigger_speed:.2f} m/s at {node.now_s():.3f} s: the override starts')
+
+        # 2. The override: zero commands at 20 Hz in sim time.
+        period = 1.0 / COMMAND_RATE
+        count = round(OVERRIDE_TIME * COMMAND_RATE)
+        stamps = []
+        due = node.now_s()
+        while len(stamps) < count:
+            if node.now_s() >= due:
+                stamps.append(node.publish_teleop())
+                due += period
+            if node.ctrl_c.pressed:
+                raise Interrupted
+            node.check_clock()
+            rclpy.spin_once(node, timeout_sec=0.005)
+        print(f'  {count} zero commands from {stamps[0]:.3f} s to {stamps[-1]:.3f} s')
+
+        # 3. The goal's end.
+        def done():
+            node.check_clock()
+            return result_future.done() or node.now_s() - started > timeout
+        node.spin_until(done, timeout * 3 + 60.0)
+        if not result_future.done():
+            node.cancel_goal()
+            raise CaseError(f'the goal had no result after {timeout:.0f} s of sim time: '
+                            'cancelled')
+        node.goal_handle = None
+        response = result_future.result()
+        status = STATUS_NAMES.get(response.status, f'STATUS_{response.status}')
+        code = int(getattr(response.result, 'error_code', 0))
+        error = '' if not code else f', error {code} {describe_error(code)[0]}'
+        print(f'  goal {status} after {node.now_s() - started:.1f} s of sim time{error}')
+        node.spin_until(lambda: False, END_SETTLE)
+        node.stop_recorder(bag)
+
+        result.numbers.update(goal=self.goal_name, goal_status=status, goal_error_code=code,
+                              trigger_speed=round(trigger_speed, 3),
+                              teleop_commands=len(stamps))
+        self.judge(result, bag, node.get_namespace(), status)
+        return result
+
+    def judge(self, result, bag, namespace, status):
+        """Judge the case from the bag: the stop, the hand-back and the goal (plan S5)."""
+        print(f'Judged from the bag {bag} (times in sim time):')
+        rec = navigation_eval.read_recording(bag, namespace)
+        teleop = rec.commands.get('teleop')
+        smoothed = rec.commands.get('smoothed')
+        if teleop is None or smoothed is None:
+            missing = rec.topics['teleop' if teleop is None else 'smoothed']
+            result.error = f'the bag has no {missing} messages'
+            return
+        first, last = teleop.stamp[0], teleop.stamp[-1]
+        truth = rec.truth
+        speed = truth.speed()                 # over 0.1 s, as evaluate_navigation measures
+        at_first = float(np.interp(first, truth.t, speed))
+        result.info.append(f'{len(teleop)} zero commands on {rec.topics["teleop"]} over '
+                           f'{last - first:.2f} s; the robot drove {at_first:.2f} m/s (ground '
+                           'truth, over 0.1 s) at the first one')
+
+        # The stop: the first ground-truth pose after the first zero command below STOP_SPEED.
+        standing = np.nonzero((truth.t >= first) & (speed < STOP_SPEED))[0]
+        stop_after = float(truth.t[standing[0]] - first) if len(standing) else math.inf
+        if len(standing):
+            x0, y0, _ = truth.at(np.array([first]))
+            moved = math.dist((float(x0[0]), float(y0[0])),
+                              (truth.x[standing[0]], truth.y[standing[0]]))
+            result.info.append(f'it stood (below {STOP_SPEED:g} m/s) {stop_after:.2f} s after '
+                               f'the first zero command, {moved:.2f} m further on')
+            result.numbers.update(stop_s=round(stop_after, 3), stop_distance_m=round(moved, 3))
+
+        # Nav2's commands on cmd_vel: those whose stamp the velocity smoother gave.
+        teleop_keys = set(teleop.stamp_key)
+        nav2_keys = set(smoothed.stamp_key) - teleop_keys
+        out = rec.commands['cmd_vel']
+        nav2_out = np.array([key in nav2_keys for key in out.stamp_key], dtype=bool)
+        last_recv = float(teleop.recv[-1])
+        held = int(np.count_nonzero(nav2_out & (out.recv > teleop.recv[0])
+                                    & (out.recv <= last_recv)))
+        result.info.append(f"Nav2's commands that reached {rec.topics['cmd_vel']} between the "
+                           f'first and the last zero command: {held}')
+        back = np.nonzero(nav2_out & (out.recv > last_recv))[0]
+        back_after = float(out.recv[back[0]] - last) if len(back) else math.inf
+        if len(back):
+            result.info.append(f"Nav2's first command reached {rec.topics['cmd_vel']} "
+                               f'{back_after:.2f} s after the last zero command')
+            # After the stop, not right after the last zero command: the robot may still brake.
+            settled = truth.t[standing[0]] if len(standing) else last
+            moving = np.nonzero((truth.t > max(last, settled)) & (speed > STOP_SPEED))[0]
+            if len(moving):
+                result.info.append(f'the robot drove on (above {STOP_SPEED:g} m/s) '
+                                   f'{truth.t[moving[0]] - last:.2f} s after the last zero '
+                                   'command')
+        result.numbers.update(nav2_during_override=held,
+                              handback_s=round(back_after, 3) if len(back) else None)
+
+        result.checks = [
+            Check(f'stops: below {STOP_SPEED:g} m/s within {STOP_LIMIT:g} s of the first zero '
+                  'command (ground truth)', stop_after <= STOP_LIMIT,
+                  f'{stop_after:.2f} s' if len(standing) else 'it never stood'),
+            Check(f"hands back: Nav2's commands reach {rec.topics['cmd_vel']} within "
+                  f'{HANDBACK_LIMIT:g} s of the last zero command', back_after <= HANDBACK_LIMIT,
+                  f'{back_after:.2f} s' if len(back) else "Nav2's commands never came back"),
+            Check('the goal still succeeds', status == 'SUCCEEDED', status),
+        ]
+
+
+CASES = {case.name: case for case in (MuxOverride,)}
+
+
+# ----------------------------------------------------------------------------- the command
+
+
+def _parser():
+    parser = argparse.ArgumentParser(
+        prog='safety_scenarios',
+        description='Drive the robot into safety situations in Gazebo and judge each case from '
+                    'its own bag (simulation with navigation:=true; a test tool).',
+        epilog='Exit codes: 0 every case passes; 1 a case fails or cannot run; 2 a usage error; '
+               '130 Ctrl-C.')
+    parser.add_argument('cases', nargs='*', metavar='CASE',
+                        help=f'the cases to run, in order: {", ".join(CASES)}')
+    parser.add_argument('--list', action='store_true', help='list the cases and exit')
+    parser.add_argument('--goal', default=DEFAULT_GOAL, metavar='LOCATION',
+                        help='mux_override: the goal, a named location of the location registry '
+                             '(default %(default)s)')
+    parser.add_argument('--out', metavar='DIR',
+                        help='the run folder; each case records DIR/<case> (default: '
+                             'bags/safety_scenarios_<date>-<time> under the current folder)')
+    parser.add_argument('--namespace', default='robot1', help='the robot (default %(default)s)')
+    return parser
+
+
+def main(argv=None):
+    """Run the safety_scenarios command; return its exit code."""
+    sys.stdout.reconfigure(line_buffering=True)
+    argv = sys.argv if argv is None else ['safety_scenarios', *argv]
+    parser = _parser()
+    args = parser.parse_args(remove_ros_args(argv)[1:])
+    if args.list:
+        for case in CASES.values():
+            print(f'{case.name:<14} stage {case.stage}: {case.summary}')
+        return EXIT_PASSED
+    if not args.cases:
+        parser.error(f'name at least one case ({", ".join(CASES)}), or --list')
+    unknown = [name for name in args.cases if name not in CASES]
+    if unknown:
+        parser.error(f'no case {", ".join(unknown)}; the cases: {", ".join(CASES)}')
+    try:
+        cases = [CASES[name](args) for name in args.cases]
+    except (OSError, ValueError, KeyError) as error:
+        print(f'safety_scenarios: error: {error}', file=sys.stderr)
+        return EXIT_USAGE
+    out = os.path.normpath(args.out or os.path.join(
+        'bags', datetime.datetime.now().strftime('safety_scenarios_%Y_%m_%d-%H_%M_%S')))
+    taken = [os.path.join(out, case.name) for case in cases
+             if os.path.exists(os.path.join(out, case.name))]
+    if taken:
+        parser.error(f'{", ".join(taken)} exists already: choose a new --out')
+    try:
+        os.makedirs(out, exist_ok=True)
+    except OSError as error:
+        parser.error(f'cannot create {out}: {error.strerror}')
+    print(f'safety_scenarios: {", ".join(args.cases)} into {out}')
+    return run(argv, args, cases, out)
+
+
+def run(argv, args, cases, out):
+    """Start ROS, run the cases one after the other, stop again; return the exit code."""
+    ctrl_c = CtrlC()
+    ctrl_c.install()
+    # No rclpy signal handlers: they would shut the context down at the first Ctrl-C, before
+    # the goal could be cancelled. CtrlC handles SIGINT and SIGTERM instead.
+    rclpy.init(args=argv, signal_handler_options=SignalHandlerOptions.NO)
+    node = None
+    results = []
+    code = EXIT_FAILED
+    started = datetime.datetime.now().isoformat(timespec='seconds')
+    try:
+        node = Scenarios('/' + args.namespace.strip('/'), ctrl_c)
+        node.wait_until_ready()
+        for case in cases:
+            bag = os.path.join(out, case.name)
+            try:
+                result = case.run(node, bag)
+            except CaseError as error:
+                result = CaseResult(case.name, bag=bag, error=str(error))
+            except navigation_eval.BagError as error:
+                result = CaseResult(case.name, bag=bag, error=f'cannot judge the bag: {error}')
+            finally:
+                node.cancel_goal()
+                node.stop_recorder(bag)
+            results.append(result)
+            for line in result.info:
+                print(f'  {line}')
+            for check in result.checks:
+                print(check.line())
+            print(result.verdict())
+        code = EXIT_PASSED if all(result.passed for result in results) else EXIT_FAILED
+    except Interrupted:
+        print('Ctrl-C: the run stops here')
+        code = EXIT_CTRL_C
+    except CaseError as error:
+        print(f'safety_scenarios: {error}', file=sys.stderr)
+        code = EXIT_FAILED
+    except KeyboardInterrupt:
+        code = EXIT_CTRL_C
+    finally:
+        ctrl_c.ignore()
+        if node is not None:
+            node.cancel_goal()
+            for case in cases:
+                node.stop_recorder(os.path.join(out, case.name))
+            node.destroy_node()
+        rclpy.try_shutdown()
+        write_results(out, args, started, results, code)
+    if results:
+        print('\n' + '\n'.join(result.verdict() for result in results))
+    return code
+
+
+def write_results(out, args, started, results, code):
+    """Write DIR/results.json: every case's checks and numbers."""
+    document = {
+        'tool': 'safety_scenarios', 'schema_version': SCHEMA_VERSION, 'started': started,
+        'finished': datetime.datetime.now().isoformat(timespec='seconds'),
+        'namespace': '/' + args.namespace.strip('/'), 'exit_code': code,
+        'cases': [result.document() for result in results],
+    }
+    path = os.path.join(out, 'results.json')
+    with open(path + '.tmp', 'w', encoding='utf-8') as stream:
+        json.dump(document, stream, indent=2)
+        stream.write('\n')
+    os.replace(path + '.tmp', path)
+    print(f'wrote {path}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

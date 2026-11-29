@@ -18,8 +18,8 @@ Drive the robot along a route of the location registry, steering on ground truth
 Usage::
 
     ros2 run warehouse_system_tests drive_route --route survey [--speed 0.4] [--turn-rate 0.5]
-        [--settle SECONDS] [--initial-pose-offset DX DY DYAW_DEG] [--namespace robot1]
-        [--dry-run]
+        [--settle SECONDS] [--initial-pose-offset DX DY DYAW_DEG] [--cmd-topic cmd_vel]
+        [--namespace robot1] [--dry-run]
 
 A test tool, never part of the robot stack (plan P2-D11). It steers on
 /<namespace>/ground_truth/odom, the true pose Gazebo reports, so a mapping run or an
@@ -42,18 +42,26 @@ What it does, in order:
    answers it on amcl_pose (see RouteDriver.set_initial_pose).
 3. With ``--settle SECONDS``: stands still that long in sim time (the IMU noise check of F7
    needs a still robot).
-4. Waits until diff_drive_controller receives what the driver publishes on cmd_vel (see
-   RouteDriver.wait_for_controller): commands published before that are lost or arrive too
-   late. The first command goes out at least DISCOVERY_SETTLE (3 s) after the driver starts.
+4. Waits until the receiver of its commands gets what the driver publishes (see
+   RouteDriver.wait_for_receiver): diff_drive_controller on cmd_vel, twist_mux on
+   cmd_vel_teleop. Commands published before that are lost or arrive too late. The first
+   command goes out at least DISCOVERY_SETTLE (3 s) after the driver starts.
 5. Drives the route: at each waypoint it turns in place to face along the next segment, then
    drives along it and stops on the next waypoint.
 
-**Commands.** geometry_msgs/TwistStamped on /<namespace>/cmd_vel, 20 times a second while
+**Commands.** geometry_msgs/TwistStamped on /<namespace>/<cmd topic>, 20 times a second while
 driving, stamped with the simulation clock. diff_drive_controller brakes when its newest
 command is older than ``cmd_vel_timeout`` (controllers.yaml), and it measures that age from the
 header stamp, in sim time. So a driver must keep publishing, even when the command does not
 change, and must stamp in sim time: a wall-clock stamp would never time out in simulation, or
 always (plan R1). Between two commands 0.05 s pass, well inside the timeout.
+
+**The command topic** (``--cmd-topic``, plan S5). The default, cmd_vel, goes straight to the
+base, as for mapping and Phase 2's evaluation drives. cmd_vel_teleop goes through twist_mux,
+with teleop's priority over Nav2, and with navigation:=true through Nav2's collision monitor,
+whose safety fields may then stop the robot. While a collision_monitor node runs in the
+namespace, the driver refuses cmd_vel: its commands would bypass the safety fields and fight the
+monitor's own on the base topic (RouteDriver.refuse_unprotected).
 
 **Steering.** Along the segment from waypoint A to waypoint B, the robot aims at the point
 LOOKAHEAD metres ahead of its own projection on the line AB. That point lies on the line, so a
@@ -66,10 +74,11 @@ controller's acceleration limits per second, so diff_drive_controller never has 
 what the driver commands is what the robot does.
 
 Exit codes: 0 the route was driven (or there was nothing to drive); 1 it could not be (no
-ground truth, AMCL not active or not answering the initial pose, diff_drive_controller not
-receiving the commands, the robot not at the start of the route, no progress for 10 s, or the
-simulation clock stopped); 2 a bad argument; 130 stopped by Ctrl-C. The robot is commanded to
-stop before every exit; a second Ctrl-C while it stops is ignored.
+ground truth, AMCL not active or not answering the initial pose, the receiver not getting the
+commands, the robot not at the start of the route, no progress for 10 s, or the simulation
+clock stopped); 2 a bad argument, or cmd_vel while Nav2's collision monitor runs; 130 stopped
+by Ctrl-C. Once it has sent a command, the robot is commanded to stop before every exit; a
+second Ctrl-C while it stops is ignored.
 """
 
 import argparse
@@ -90,6 +99,7 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.clock import Clock
 from rclpy.clock import ClockType
+from rclpy.exceptions import InvalidTopicNameException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy
@@ -100,6 +110,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
+from rclpy.validate_topic_name import validate_topic_name
 from warehouse_system_tests import ros_helpers as rh
 import yaml
 
@@ -113,7 +124,19 @@ COMMAND_PERIOD = 1.0 / COMMAND_RATE
 # sim-time stamp is older than cmd_vel_timeout.
 COMMAND_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.VOLATILE)
-CONTROLLER = 'diff_drive_controller'   # subscribes to cmd_vel (controllers.yaml)
+BASE_TOPIC = 'cmd_vel'           # the base's commands (--cmd-topic's default, as for mapping)
+# The node that must receive the commands on each known topic (by the topic's last name part);
+# on any other topic the driver waits for any subscription.
+RECEIVERS = {
+    'cmd_vel': 'diff_drive_controller',   # controllers.yaml, through robot.launch.py's remap
+    'cmd_vel_teleop': 'twist_mux',        # warehouse_bringup's twist_mux.yaml, teleop input
+}
+# Nav2's collision monitor: while it runs in the namespace, cmd_vel is refused (plan S5).
+MONITOR_NODE = 'collision_monitor'
+TELEOP_TOPIC = 'cmd_vel_teleop'  # what the refusal points to
+# rmw's name for the node behind an endpoint whose node it does not know yet (rmw_dds_common).
+UNKNOWN_NODE = '_NODE_NAME_UNKNOWN_'
+NAMES_WAIT = 10.0                # s, wall clock: for those names before the refusal check
 DEFAULT_SPEED = 0.4              # m/s (the mapping run, plan F5)
 DEFAULT_TURN_RATE = 0.5          # rad/s: slow turns keep scan matching easy for SLAM
 ACCELERATION_SHARE = 0.5         # of the controller's acceleration limits (never clipped)
@@ -145,10 +168,10 @@ PROGRESS_ANGLE = 0.05            # rad
 TRUTH_TIMEOUT = 30.0             # for the first ground truth
 CLOCK_TIMEOUT = 10.0             # for the simulation clock to move on
 AMCL_TIMEOUT = 60.0              # for AMCL to become active
-CONTROLLER_TIMEOUT = 30.0        # for diff_drive_controller to receive the commands
+CONTROLLER_TIMEOUT = 30.0        # for the receiver (diff_drive_controller, twist_mux) to get them
 # The first command and the initial pose go out only once their publisher is this old: the
 # subscriber's side of the DDS match can come later than ours (see
-# RouteDriver.wait_for_controller).
+# RouteDriver.wait_for_receiver).
 DISCOVERY_SETTLE = 3.0           # s
 STALE_POSE = 0.5                 # s of sim time: older ground truth is not used to steer
 INTERRUPT_CHECK = 0.05           # s: how often a Ctrl-C noted by _interrupt is acted on
@@ -164,6 +187,10 @@ INITIAL_POSE_TRIES = 3
 
 class DriveError(RuntimeError):
     """The route cannot be driven; the message says why. The command exits with 1."""
+
+
+class Refused(DriveError):
+    """The command topic does not fit the running system (see refuse_unprotected): exit 2."""
 
 
 # ----------------------------------------------------------------------------- pure logic
@@ -454,7 +481,8 @@ def describe(name, waypoints, limits, plan):
     """
     Return the --dry-run text: the route, the expected time and what would be published.
 
-    ``plan`` holds the run's other settings: namespace, registry, timeout, settle, offset.
+    ``plan`` holds the run's other settings: namespace, registry, timeout, settle, offset,
+    cmd_topic.
     """
     ns = plan['namespace']
     lines = []
@@ -482,7 +510,7 @@ def describe(name, waypoints, limits, plan):
                      '(the route driven by an ideal robot that does exactly what it is told)')
         if not trace.finished:
             lines.append('warning: the ideal robot did not reach the end of the route')
-        lines.append(f'commands: geometry_msgs/TwistStamped on /{ns}/cmd_vel at '
+        lines.append(f"commands: geometry_msgs/TwistStamped on /{ns}/{plan['cmd_topic']} at "
                      f"{COMMAND_RATE:g} Hz, stamped in sim time (the controller's "
                      f"cmd_vel_timeout is {plan['timeout']:g} s)")
         lines.append(f'steering: nav_msgs/Odometry on /{ns}/ground_truth/odom')
@@ -547,7 +575,7 @@ def incompatibility(publisher_qos, subscription_qos):
 class RouteDriver(Node):
     """The ROS side of drive_route: ground truth in, stamped commands and the initial pose out."""
 
-    def __init__(self, namespace, cmd_vel_timeout):
+    def __init__(self, namespace, cmd_vel_timeout, cmd_topic=BASE_TOPIC):
         # Sim time, always: commands must be stamped with the controller's clock (plan R1),
         # and ground truth exists only in simulation anyway.
         super().__init__('drive_route', namespace=namespace,
@@ -557,9 +585,13 @@ class RouteDriver(Node):
         # also matches the bridge's reliable publisher.
         self.create_subscription(Odometry, 'ground_truth/odom', self._on_truth,
                                  qos_profile_sensor_data)
-        self.cmd_vel = self.create_publisher(TwistStamped, 'cmd_vel', COMMAND_QOS)
+        # A relative name resolves in the namespace: /robot1/cmd_vel by default.
+        self.cmd_vel = self.create_publisher(TwistStamped, cmd_topic, COMMAND_QOS)
         self._cmd_vel_created = time.monotonic()
+        # The node that must receive the commands (None: any subscription).
+        self.receiver = RECEIVERS.get(self.cmd_vel.topic_name.rsplit('/', 1)[-1])
         self.cmd_vel_timeout = cmd_vel_timeout    # s, for the log
+        self._published = False      # whether a command went out: stop() only after one
         self.follower = None
         self._driven = 0.0           # metres, for the summary
         self._previous = None
@@ -595,10 +627,15 @@ class RouteDriver(Node):
         command.twist.linear.x = float(v)
         command.twist.angular.z = float(w)
         self.cmd_vel.publish(command)
+        self._published = True
 
     def stop(self):
         """Command a stop, and give the middleware a moment to deliver it."""
         self._interrupt_check.cancel()   # stopping already: a Ctrl-C must not cut this short
+        if not self._published:
+            # Nothing was sent, so there is nothing to stop; a zero command now could even
+            # interrupt another source (Nav2 on cmd_vel, while this driver was refused).
+            return
         self.publish_command(0.0, 0.0)
         rh.spin_for(self, 0.1)
         self.publish_command(0.0, 0.0)
@@ -629,6 +666,10 @@ class RouteDriver(Node):
             raise DriveError(f'no /clock after {TRUTH_TIMEOUT:g} s: the simulation clock is not '
                              'bridged to ROS')
         self.get_logger().info(f'ground truth: the robot is at {pose_text(pose_of(self.truth))}')
+        if waypoints:
+            # Before anything else, so a wrong topic stops the driver at once.
+            rh.spin_for(self, DISCOVERY_SETTLE - (time.monotonic() - self._cmd_vel_created))
+            self.refuse_unprotected()
         if offset:
             self.set_initial_pose(offset)
         if settle > 0.0:
@@ -638,22 +679,65 @@ class RouteDriver(Node):
         if waypoints:
             self.drive(name, waypoints, limits)
 
-    def wait_for_controller(self):
+    def refuse_unprotected(self):
         """
-        Wait until diff_drive_controller receives what this node publishes on cmd_vel.
+        Raise Refused if the commands would go to cmd_vel while Nav2's collision monitor runs.
 
-        DDS delivers a message only between a publisher and a subscription that discovery has
-        matched, a fraction of a second after the publisher is created, and it matches the two
-        ends separately. Until the subscription's end knows the publisher, it drops what
-        arrives; cmd_vel is reliable, so the publisher sends the dropped commands again later,
-        but by then they are older than cmd_vel_timeout and the controller ignores them. In one
-        mapping run the first four commands reached the controller and a bag recorder 0.3 to
-        0.9 s late, all at the same moment, as such a resend does, and the robot started late,
-        behind the driver's speed ramps.
+        With navigation, the collision monitor publishes the base's commands on cmd_vel after
+        checking them against the safety fields. A driver on cmd_vel would bypass the fields
+        and fight the monitor's commands; through twist_mux (cmd_vel_teleop) it overrides Nav2 and
+        the monitor checks it (plan S5). The driver calls this once it has run DISCOVERY_SETTLE
+        seconds, and again just before the first command.
+
+        DDS discovery tells a new node about the other nodes' endpoints before it tells it their
+        names: right after the start, a node in this simulation listed 2 of 39 nodes after 1 s
+        and all of them after 4 s, while the monitor's lifecycle services were known after
+        0.5 s. So this first waits until the node behind every endpoint on the command topic
+        is known (at most NAMES_WAIT seconds), and then takes any of three signs that the
+        monitor runs: its node name in this namespace, its get_state service (every lifecycle
+        node serves it from its start), or a publisher of its name on the topic.
+        """
+        topic = self.cmd_vel.topic_name
+        namespace = self.get_namespace()
+        if topic != f"{namespace.rstrip('/')}/{BASE_TOPIC}":
+            return
+        rh.spin_until(self, lambda: self._names_known(topic), NAMES_WAIT)
+        service = f"{namespace.rstrip('/')}/{MONITOR_NODE}/get_state"
+        if ((MONITOR_NODE, namespace) in self.get_node_names_and_namespaces()
+                or any(name == service for name, _ in self.get_service_names_and_types())
+                or any(endpoint.node_name == MONITOR_NODE
+                       and endpoint.node_namespace == namespace
+                       for endpoint in self.get_publishers_info_by_topic(topic))):
+            raise Refused(
+                f"Nav2's collision monitor runs in {namespace}: commands on {topic} would go "
+                'straight to the base, past its safety fields, and fight its own commands there. '
+                f'Drive through twist_mux instead, which the monitor checks: --cmd-topic '
+                f'{TELEOP_TOPIC}')
+
+    def _names_known(self, topic):
+        """Return True once discovery has named the node behind every endpoint on ``topic``."""
+        endpoints = (self.get_publishers_info_by_topic(topic)
+                     + self.get_subscriptions_info_by_topic(topic))
+        return all(endpoint.node_name != UNKNOWN_NODE for endpoint in endpoints)
+
+    def wait_for_receiver(self):
+        """
+        Wait until the receiver of the commands gets what this node publishes.
+
+        The receiver is diff_drive_controller on cmd_vel and twist_mux on cmd_vel_teleop
+        (RECEIVERS); on another topic, any subscription. DDS delivers a message only between a
+        publisher and a subscription that discovery has matched, a fraction of a second after
+        the publisher is created, and it matches the two ends separately. Until the
+        subscription's end knows the publisher, it drops what arrives; the commands are
+        reliable, so the publisher sends the dropped commands again later, but by then they are
+        older than cmd_vel_timeout and the controller ignores them. In one mapping run the first
+        four commands reached the controller and a bag recorder 0.3 to 0.9 s late, all at the
+        same moment, as such a resend does, and the robot started late, behind the driver's
+        speed ramps.
 
         The publisher's end can be checked: get_subscription_count() counts the subscriptions
         it is matched with. One is not enough proof, because a bag recorder may subscribe to
-        cmd_vel too and be matched first, so this waits until ROS lists the controller's
+        the topic too and be matched first, so this waits until ROS lists the receiver's
         subscription and the publisher is matched with every subscription listed. The
         subscription's end cannot be checked from here, so this then waits, still processing
         callbacks, until the publisher is DISCOVERY_SETTLE seconds old.
@@ -668,24 +752,32 @@ class RouteDriver(Node):
 
         def matched():
             listed = self.get_subscriptions_info_by_topic(topic)
-            return (any(endpoint.node_name == CONTROLLER for endpoint in listed)
+            return (self._receiver_listed(listed)
                     and self.cmd_vel.get_subscription_count() >= len(listed))
 
         if not rh.spin_until(self, matched, CONTROLLER_TIMEOUT):
             raise DriveError(self._wait_error(topic))
         rh.spin_for(self, DISCOVERY_SETTLE - (time.monotonic() - self._cmd_vel_created))
         self.get_logger().info(
-            f'{CONTROLLER} receives {topic} ({self.cmd_vel.get_subscription_count()} '
-            f'subscriptions matched; waited {time.monotonic() - started:.2f} s)')
+            f'{self.receiver or "a subscriber"} receives {topic} '
+            f'({self.cmd_vel.get_subscription_count()} subscriptions matched; waited '
+            f'{time.monotonic() - started:.2f} s)')
+
+    def _receiver_listed(self, listed):
+        """Return True if the receiver's subscription is among ``listed`` (any, without one)."""
+        if self.receiver is None:
+            return bool(listed)
+        return any(endpoint.node_name == self.receiver for endpoint in listed)
 
     def _wait_error(self, topic):
-        """Return why wait_for_controller gave up: which subscription did not match, and why."""
+        """Return why wait_for_receiver gave up: which subscription did not match, and why."""
         listed = self.get_subscriptions_info_by_topic(topic)
         counts = (f'{self.cmd_vel.get_subscription_count()} of {len(listed)} subscriptions '
                   f'matched after {CONTROLLER_TIMEOUT:g} s')
-        if not any(endpoint.node_name == CONTROLLER for endpoint in listed):
-            return (f'{CONTROLLER} does not receive {topic} ({counts}): is the controller active '
-                    'in this namespace?')
+        if not self._receiver_listed(listed):
+            return (f'{self.receiver or "nothing"} does not receive {topic} ({counts}): is it '
+                    'running in this namespace? (diff_drive_controller listens on cmd_vel, '
+                    'twist_mux on cmd_vel_teleop)')
         # The publisher cannot list the subscriptions it is matched with, only count them; but
         # one whose QoS does not fit is certain never to match. Compare like with like: this
         # publisher's QoS as discovery reports it. The requested profile leaves the deadline and
@@ -732,7 +824,7 @@ class RouteDriver(Node):
 
         AMCL subscribes to initialpose best effort (the system default QoS), so DDS never sends
         a lost pose again: a pose that reaches AMCL before its end of the match knows this
-        publisher is dropped for good (wait_for_controller explains the match). So the pose
+        publisher is dropped for good (wait_for_receiver explains the match). So the pose
         goes out only once the publisher is DISCOVERY_SETTLE seconds old, and AMCL's answer
         proves that it arrived: AMCL publishes amcl_pose after every initial pose, and a robot
         standing still gives it no other reason to. Without an answer the pose goes out again,
@@ -796,7 +888,9 @@ class RouteDriver(Node):
                 f'the robot is {away:.2f} m from the start of route {name} '
                 f'({waypoints[0][0]:g}, {waypoints[0][1]:g}); it must start within '
                 f'{START_TOLERANCE:g} m of it: restart the simulation, or move the robot there')
-        self.wait_for_controller()
+        self.wait_for_receiver()
+        # Again, just before the first command: Nav2 may have come up since the first look.
+        self.refuse_unprotected()
         self.follower = RouteFollower(waypoints, limits)
         self._previous = start
         # The QoS comes from the publisher itself: `ros2 topic info -v` cannot show the depth,
@@ -868,6 +962,11 @@ def _parser():
                         metavar=('DX', 'DY', 'DYAW_DEG'),
                         help='once AMCL is active, publish the true pose moved by DX, DY metres '
                              '(map frame) and turned by DYAW_DEG degrees as its initial pose')
+    parser.add_argument('--cmd-topic', default=BASE_TOPIC, metavar='TOPIC',
+                        help='the topic for the commands, relative to the namespace (default '
+                             f'%(default)s: straight to the base, refused while Nav2 runs); '
+                             f'{TELEOP_TOPIC} drives through twist_mux and, with navigation, '
+                             "through Nav2's collision monitor")
     parser.add_argument('--namespace', default='robot1',
                         help='the robot namespace (default %(default)s)')
     parser.add_argument('--dry-run', action='store_true',
@@ -923,11 +1022,17 @@ def main(argv=None):
         except ValueError as error:
             print(f'error: route {args.route} in {path}: {error}', file=sys.stderr)
             return 2
+    try:
+        validate_topic_name(args.cmd_topic)
+    except InvalidTopicNameException as error:
+        print(f'error: --cmd-topic {args.cmd_topic!r}: {error}', file=sys.stderr)
+        return 2
 
     if args.dry_run:
         print(describe(args.route, waypoints, limits, {
             'namespace': namespace, 'registry': path, 'settle': args.settle,
-            'offset': args.initial_pose_offset, 'timeout': controller['cmd_vel_timeout']}))
+            'offset': args.initial_pose_offset, 'timeout': controller['cmd_vel_timeout'],
+            'cmd_topic': args.cmd_topic}))
         return 0
 
     # No rclpy signal handlers: Ctrl-C must leave the node able to publish, so the driver can
@@ -935,10 +1040,13 @@ def main(argv=None):
     signal.signal(signal.SIGINT, _interrupt)
     signal.signal(signal.SIGTERM, _interrupt)
     rclpy.init(args=argv, signal_handler_options=SignalHandlerOptions.NO)
-    node = RouteDriver(f'/{namespace}', controller['cmd_vel_timeout'])
+    node = RouteDriver(f'/{namespace}', controller['cmd_vel_timeout'], args.cmd_topic)
     try:
         node.run(args.route, waypoints, limits, args.settle, args.initial_pose_offset)
         return 0
+    except Refused as error:
+        node.get_logger().error(f'refused: {error}')
+        return 2
     except DriveError as error:
         node.stop()
         node.get_logger().error(str(error))

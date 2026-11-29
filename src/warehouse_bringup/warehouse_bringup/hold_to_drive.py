@@ -32,6 +32,12 @@ The rules:
 - When the window loses the keyboard (focus lost, window closed, Ctrl-C), keyboard_lost()
   forgets the held keys and returns one zero command if teleop was publishing: a dead-man
   switch. The window never gets the release of a key that was held at that moment.
+- Backwards, the robot drives at most ``max_reverse_speed``, whatever the driving speed (plan
+  Q2 (b)): the base cannot reverse faster than 0.3 m/s, and the collision monitor's reverse
+  field covers reverse commands only down to -0.3 m/s.
+- set_speed_cap() caps both directions further, for the manual mode while Nav2 runs (the window
+  decides when). The driving speed that Q and Z set stays as it is; only the commands are
+  capped, so the speed comes back when the cap goes.
 """
 
 from dataclasses import dataclass
@@ -88,7 +94,8 @@ class HoldToDrive:
     """
 
     def __init__(self, linear_speed=0.3, angular_speed=0.6, max_linear_speed=1.2,
-                 max_angular_speed=2.0, speed_step=0.1, stop_messages=3):
+                 max_angular_speed=2.0, max_reverse_speed=0.3, speed_step=0.1,
+                 stop_messages=3):
         if not speed_step > 0.0:
             raise ValueError(f'speed_step must be above 0, not {speed_step}')
         for name, speed, maximum in (('linear_speed', linear_speed, max_linear_speed),
@@ -96,11 +103,16 @@ class HoldToDrive:
             if not 0.0 < speed <= maximum:
                 raise ValueError(
                     f'{name} must be above 0 and at most max_{name} ({maximum}), not {speed}')
+        if not 0.0 < max_reverse_speed <= max_linear_speed:
+            raise ValueError(f'max_reverse_speed must be above 0 and at most max_linear_speed '
+                             f'({max_linear_speed}), not {max_reverse_speed}')
         if stop_messages < 1:
             raise ValueError(f'stop_messages must be at least 1, not {stop_messages}')
         self._speed = {'linear': float(linear_speed), 'angular': float(angular_speed)}
         self._max_speed = {'linear': float(max_linear_speed),
                            'angular': float(max_angular_speed)}
+        self._max_reverse = float(max_reverse_speed)
+        self._cap = None      # m/s in both directions while the manual mode is on, else None
         self._step = speed_step
         self._stop_messages = stop_messages
         self._held = {}       # each held driving key -> its direction (FORWARD, LEFT, ...)
@@ -117,13 +129,46 @@ class HoldToDrive:
         return self._speed['angular']
 
     @property
+    def forward_limit(self):
+        """Return the fastest forward command [m/s]: the manual mode's cap, if it is on."""
+        cap = self._max_speed['linear'] if self._cap is None else self._cap
+        return min(self._max_speed['linear'], cap)
+
+    @property
+    def reverse_limit(self):
+        """Return the fastest backward command [m/s, a magnitude]: max_reverse_speed or the cap."""
+        cap = self._max_reverse if self._cap is None else self._cap
+        return min(self._max_reverse, cap)
+
+    @property
+    def speed_cap(self):
+        """Return the manual mode's cap [m/s], or None while it is off."""
+        return self._cap
+
+    def set_speed_cap(self, cap):
+        """
+        Cap forward and backward commands at ``cap`` m/s (the manual mode), or lift it (None).
+
+        Return True if the cap changed. The next command sent applies it: while a key is held,
+        tick() repeats the command, capped, every period.
+        """
+        if cap is not None and not cap > 0.0:
+            raise ValueError(f'a speed cap must be above 0, not {cap}')
+        cap = None if cap is None else float(cap)
+        changed = cap != self._cap
+        self._cap = cap
+        return changed
+
+    @property
     def command(self):
         """Return the command for the driving keys held now; STOP when none is held."""
         directions = set(self._held.values())  # W and Up held together count once
         # A bool minus a bool is 1, 0 or -1: forward and backward held together cancel out.
         linear = (FORWARD in directions) - (BACKWARD in directions)
         angular = (LEFT in directions) - (RIGHT in directions)
-        return Command(linear * self._speed['linear'], angular * self._speed['angular'])
+        limit = self.forward_limit if linear > 0 else self.reverse_limit
+        return Command(linear * min(self._speed['linear'], limit),
+                       angular * self._speed['angular'])
 
     @property
     def driving(self):

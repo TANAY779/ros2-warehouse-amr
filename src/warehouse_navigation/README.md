@@ -229,8 +229,9 @@ names ground truth. Then run it and read the values back from the running node w
 `navigation:=true` in `warehouse_bringup`'s `sim.launch.py` or `robot.launch.py` adds Nav2 to
 the robot: give it a goal pose on the map, and it plans a path, follows it and stops there. Stage
 S2a of Phase 3 built this, and S2b added RViz's navigation view and the checks by hand
-([below](#checking-nav2-by-hand)). Later stages add a command line for named locations (S3a),
-twist_mux for teleop (S5), keep-out and speed zones (S6b) and the low corner lidars (S7).
+([below](#checking-nav2-by-hand)). S3a added a command line for named locations, and S5
+twist_mux, through which teleop overrides Nav2 in front of the collision monitor. Later stages
+add keep-out and speed zones (S6b) and the low corner lidars (S7).
 
 ### What runs
 
@@ -262,9 +263,21 @@ fails. The map server stays in the system scope, once for all robots.
 ```text
 goal ─> bt_navigator ─> planner_server: the path
 controller_server (Shim + RPP, 20 Hz) ──┐
-behavior_server (spin, wait, 20 Hz) ────┴─ cmd_vel_nav ─> velocity_smoother ─ cmd_vel_smoothed ─> collision_monitor ─ cmd_vel ─> diff_drive_controller
+behavior_server (spin, wait, 20 Hz) ────┴─ cmd_vel_nav ─> velocity_smoother ─ cmd_vel_smoothed ─┐ priority 10
+teleop window, drive_route --cmd-topic, safety_scenarios (20 Hz) ── cmd_vel_teleop ─────────────┤ priority 100
+                                                                                                v
+                          twist_mux ─ cmd_vel_mux ─> collision_monitor ─ cmd_vel ─> diff_drive_controller
 docking_server (Phase 5): cmd_vel directly, past the monitor (plan D21)
 ```
+
+`twist_mux` (stage S5, plan P3-D13) forwards the commands of the input with the higher priority
+that has sent within the last 0.5 s: teleop's over Nav2's. So a person at the keys takes the
+robot from Nav2 at once, Nav2 drives on 0.5 s after teleop's last command, and the collision
+monitor checks both. It forwards each message unchanged, its stamp too, and sends nothing while
+both inputs are silent. Its configuration is `warehouse_bringup`'s `config/twist_mux.yaml`;
+[Driving with teleop](../warehouse_bringup/README.md#driving-with-teleop) in that README explains
+the rest, the teleop window's manual mode among it. Without navigation, twist_mux's output goes
+straight to `cmd_vel`.
 
 - Each of these topics carries `geometry_msgs/msg/TwistStamped` and nothing else.
   `diff_drive_controller` accepts only stamped commands, and Nav2 1.3.13 publishes unstamped
@@ -377,20 +390,23 @@ within 0.10 m and 0.10 rad by AMCL's estimate, which was 0.058 m from the truth 
 The first run was recorded: an 8.5 m path at up to 1.00 m/s, never in reverse, commands at
 20.0 Hz; the real-time factor stayed at 1.00 and the container used 0.89 cores (`measure_load`).
 
-Until stage S5 puts twist_mux in front of the collision monitor, teleop and Nav2 both publish on
-`/robot1/cmd_vel`: cancel a goal before driving by hand.
+Driving by hand while a goal runs works through twist_mux: teleop overrides Nav2, and Nav2
+drives on half a second after teleop's last command. Cancel the goal before you drive by hand for
+longer than a few seconds: while teleop holds the robot, the progress checker fails the goal
+after 10 s without 0.5 m of progress
+([Driving with teleop](../warehouse_bringup/README.md#driving-with-teleop)).
 
 ### Checking Nav2 by hand
 
 Nav2 does not warn about a parameter it does not know, and a section that misses its node
 leaves the node on its defaults. Nothing checks the configuration automatically (plan Q4 (c),
 [ADR-008](../../docs/decisions/ADR-008-develop-on-main-without-automated-tests.md)), so read the
-running system back instead of the file. The checks H1-H7 below do that with standard `ros2`
-commands. Run them after changing `config/nav2_params.yaml`, `launch/navigation.launch.py` or
-the outline in `warehouse_description`'s `robot.yaml`; each stage of Phase 3 names the checks it
-runs. Later stages extend the list: H8, the velocity chain through twist_mux (S5); H9, the zone
-filters and their masks (S6b); H10, the safety fields the collision monitor runs (S8a). S7 adds
-the corner lidars to H4 and H7.
+running system back instead of the file. The checks H1-H8 below do that with standard `ros2`
+commands. Run them after changing `config/nav2_params.yaml`, `launch/navigation.launch.py`,
+`warehouse_bringup`'s `config/twist_mux.yaml` or `robot.launch.py`, or the outline in
+`warehouse_description`'s `robot.yaml`; each stage of Phase 3 names the checks it runs. Later
+stages extend the list: H9, the zone filters and their masks (S6b); H10, the safety fields the
+collision monitor runs (S8a). S7 adds the corner lidars to H4 and H7.
 
 How to run them:
 
@@ -400,8 +416,9 @@ How to run them:
    `ROS_DOMAIN_ID`) and wait until H1 shows every node `active [3]`.
 3. Leave the robot standing while the checks run: no goal, no teleop. Each `ros2` command joins
    DDS as a new participant, and a joining participant can pause the wheel odometry for a moment
-   (Phase 2 report, problem 6). H1-H7 are about 70 commands.
-4. Run no recorder and no RViz during the checks: both add subscribers, which H4 counts.
+   (Phase 2 report, problem 6). H1-H8 are about 85 commands.
+4. Run no recorder, no RViz and no teleop window during the checks: they add subscribers and
+   publishers, which H4, H3 and H8 count.
 5. Define these two first, in the same terminal:
 
    ```bash
@@ -477,10 +494,10 @@ outline, which the launch writes in. Wrong values, and what they mean:
 
 ```bash
 for n in controller_server velocity_smoother collision_monitor docking_server behavior_server; do ros2 param get /robot1/$n enable_stamped_cmd_vel; done
-for t in cmd_vel_nav cmd_vel_smoothed cmd_vel; do ros2 topic info /robot1/$t; done
+for t in cmd_vel_nav cmd_vel_smoothed cmd_vel_teleop cmd_vel_mux cmd_vel; do ros2 topic info /robot1/$t; done
 ```
 
-It prints `Boolean value is: True` five times, then:
+It prints `Boolean value is: True` five times, then for the five topics in order:
 
 ```text
 Type: geometry_msgs/msg/TwistStamped
@@ -490,15 +507,22 @@ Type: geometry_msgs/msg/TwistStamped
 Publisher count: 1
 Subscription count: 1
 Type: geometry_msgs/msg/TwistStamped
+Publisher count: 0
+Subscription count: 1
+Type: geometry_msgs/msg/TwistStamped
+Publisher count: 1
+Subscription count: 1
+Type: geometry_msgs/msg/TwistStamped
 Publisher count: 2
 Subscription count: 1
 ```
 
-`cmd_vel_nav` has three publishers, the controller and the spin and wait behaviours; `cmd_vel`
-has two, the collision monitor and the docking server. A `False`, or a topic that lists two
-types (`Type: ['geometry_msgs/msg/Twist', 'geometry_msgs/msg/TwistStamped']`), means a server
-sends or expects unstamped commands; diff_drive_controller takes only stamped ones. (S5 adds
-`cmd_vel_teleop` and `cmd_vel_mux`.)
+`cmd_vel_nav` has three publishers, the controller and the spin and wait behaviours;
+`cmd_vel_teleop` none while nobody drives by hand (the teleop window adds one); `cmd_vel` two,
+the collision monitor and the docking server. A `False`, or a topic that lists two types
+(`Type: ['geometry_msgs/msg/Twist', 'geometry_msgs/msg/TwistStamped']`), means a node sends or
+expects unstamped commands; diff_drive_controller takes only stamped ones, and twist_mux (with
+`use_stamped: true`) only stamped ones too.
 
 **H4. Topic map.**
 
@@ -540,8 +564,8 @@ The values of `config/nav2_params.yaml`, in the order asked:
 - each costmap: `0.7`, `3.0`
 - route server: `['ReroutingService']`. Its default list also has `AdjustSpeedLimit`, which
   would publish on `speed_limit` next to the speed zones (S6b).
-- collision monitor: `0.2`, `0.5`, `True`, `1.0`, `cmd_vel_smoothed` (S5 makes it
-  `cmd_vel_mux`)
+- collision monitor: `0.2`, `0.5`, `True`, `1.0`, `cmd_vel_mux` (twist_mux's output since S5;
+  `cmd_vel_smoothed`, the velocity smoother's, would bypass twist_mux and leave teleop unchecked)
 
 **H6. Trees without `BackUp`.** It prints each tree's path, then how many lines name `BackUp`:
 
@@ -569,6 +593,55 @@ costmap topic without the leading `/robot1` is relative and resolves under the c
 for example `/robot1/local_costmap/scan`, where nothing publishes. The monitor's `scan` is
 relative on purpose: the monitor is a server node in `/robot1`.
 
+**H8. The velocity chain.** Who publishes and who subscribes along the chain, with their QoS:
+
+```bash
+for t in cmd_vel_teleop cmd_vel_smoothed cmd_vel_mux cmd_vel; do ros2 topic info -v /robot1/$t; done
+```
+
+Each topic prints its type, `geometry_msgs/msg/TwistStamped`, then each publisher and each
+subscription with its `Node name`, `Node namespace` (`/robot1` for every one here) and QoS:
+
+| Topic | Publishers | Subscriptions |
+|---|---|---|
+| `cmd_vel_teleop` | none while nobody drives by hand (the teleop window adds one) | `twist_mux`, `BEST_EFFORT` |
+| `cmd_vel_smoothed` | `velocity_smoother`, `RELIABLE` | `twist_mux`, `BEST_EFFORT` |
+| `cmd_vel_mux` | `twist_mux`, `RELIABLE` | `collision_monitor`, `RELIABLE` |
+| `cmd_vel` | `collision_monitor` and `docking_server`, both `RELIABLE` | `diff_drive_controller`, `BEST_EFFORT` |
+
+Every endpoint is `VOLATILE`; `History (Depth)` prints `UNKNOWN` on Jazzy, because discovery
+does not carry it. What the values mean:
+
+- Every publisher is reliable. twist_mux and diff_drive_controller subscribe with the system
+  default QoS (`SystemDefaultsQoS` in their code), which Fast DDS, Jazzy's default middleware,
+  makes best effort for a subscription. A reliable publisher matches a best-effort subscription,
+  and the messages then travel best effort: a lost one is not sent again. On one machine that
+  is rare, and every sender repeats its command 20 times a second; the teleop window sends
+  three zero commands when a key is released for the same reason.
+- `cmd_vel_smoothed` with `collision_monitor` among its subscriptions, or `cmd_vel_mux` without
+  one: the monitor still reads the smoother, past twist_mux (its `cmd_vel_in_topic`, H5), so
+  teleop's commands reach nothing.
+- `cmd_vel` with `twist_mux` among its publishers while Nav2 runs: twist_mux's output was not
+  remapped to `cmd_vel_mux` (`warehouse_bringup`'s `robot.launch.py`), so teleop drives past the
+  collision monitor.
+
+Without navigation (`navigation:=false`) the same command shows the chain without Nav2:
+`cmd_vel_teleop` and `cmd_vel_smoothed` with the subscription `twist_mux` and no publisher,
+`Unknown topic '/robot1/cmd_vel_mux'`, and `cmd_vel` with one publisher, `twist_mux`, and the
+subscription `diff_drive_controller`.
+
+Then the mux's own parameters, which `warehouse_bringup`'s `config/twist_mux.yaml` sets:
+
+```bash
+P /robot1/twist_mux use_stamped topics.teleop.topic topics.teleop.timeout topics.teleop.priority topics.navigation.topic topics.navigation.timeout topics.navigation.priority use_sim_time
+```
+
+It prints `True`, `cmd_vel_teleop`, `0.5`, `100`, `cmd_vel_smoothed`, `0.5`, `10` and `True`.
+`Parameter not set` for the `topics` keys means the file's section did not reach the node (its
+key must match `/robot1/twist_mux`, as `/**/twist_mux` does): twist_mux then has no inputs, and
+nothing reaches the base. `use_sim_time` `False` in Gazebo means the timeouts run on the wall
+clock.
+
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
 local costmap section misspells `footprint_padding` (`params_file:=` the copy), H2 printed
@@ -576,7 +649,10 @@ local costmap section misspells `footprint_padding` (`params_file:=` the copy), 
 the stall fix, H5 printed the values above in two runs, the stall fix's `0.7`, `0.5` and `2.5`
 included. Right after the launch, a `ros2 param get` on the velocity smoother sometimes answers
 `Node not found` or times out waiting for the node's parameter services (once in the first run,
-twice in the second); each of those keys printed the stated value in the other run.
+twice in the second); each of those keys printed the stated value in the other run. On
+2026-11-29 (stage S5), run as written here on a fresh launch, H1, H3, H5 and H8 printed the
+values above, H5 with `cmd_vel_mux` as the monitor's input; with `localization:=amcl` and no
+navigation, H8 printed the chain without Nav2 described under H8.
 
 ### Things that look wrong but are not
 

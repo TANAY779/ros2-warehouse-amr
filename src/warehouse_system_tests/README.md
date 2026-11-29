@@ -5,9 +5,10 @@ The **test tools** of the simulation: `drive_route` drives a scripted route,
 from a bag, `map_timelapse` turns a mapping bag into a GIF, and `measure_load` measures what a
 run costs the laptop and how fast Gazebo runs. The navigation benchmark adds three more:
 `goal_set` writes a frozen set of goal poses, `nav_benchmark` drives them with Nav2 and records
-the run, and `evaluate_navigation` judges that run from its bag. They work in simulation only and
-steer on, or compare with, Gazebo's ground truth, so they are never part of the robot stack
-(plan P2-D11).
+the run, and `evaluate_navigation` judges that run from its bag. `safety_scenarios` drives the
+robot into safety situations, a teleop override first, and judges each from its own bag. They
+work in simulation only and steer on, or compare with, Gazebo's ground truth, so they are never
+part of the robot stack (plan P2-D11).
 
 The package keeps its name, but it holds no automated tests any more: its launch tests were
 removed on 2026-11-07 with every other test of the project
@@ -27,6 +28,7 @@ is checked by running the system and measuring it, with these tools and with the
 | `config/goal_sets/warehouse_50.yaml` | The frozen goal set: 50 goal poses, written once by `goal_set` and committed |
 | `scripts/nav_benchmark`, `warehouse_system_tests/nav_benchmark.py` | The `nav_benchmark` command: sends goals to Nav2, starts the recorder and `measure_load` |
 | `scripts/evaluate_navigation`, `warehouse_system_tests/navigation_eval.py` | The `evaluate_navigation` command |
+| `scripts/safety_scenarios`, `warehouse_system_tests/safety_scenarios.py` | The `safety_scenarios` command: its cases, the recorder per case, and the judging from each bag |
 | `warehouse_system_tests/zones.py` | Distances between many points, or robot outlines, and the layout's zone polygons (numpy) |
 | `warehouse_system_tests/bags.py` | Read and write rosbag2 bags (MCAP) with `rosbag2_py`, without a ROS graph |
 | `warehouse_system_tests/ros_helpers.py` | Shared helpers: the controller's parameters from `controllers.yaml`, spinning until a condition holds, message stamps, durations and angles |
@@ -46,6 +48,8 @@ ros2 run warehouse_system_tests drive_route --route survey --speed 0.5 \
 ros2 run warehouse_system_tests drive_route --route none \
   --initial-pose-offset 0.3 -0.3 8                                          # then drive by teleop
 ros2 run warehouse_system_tests drive_route --route smoke --dry-run           # print, touch nothing
+ros2 run warehouse_system_tests drive_route --route smoke \
+  --cmd-topic cmd_vel_teleop                                                # through twist_mux (with Nav2)
 ```
 
 It drives a route of the location registry (`routes` in
@@ -61,27 +65,29 @@ face along the next segment, then drives along it and stops on the next waypoint
 | `--turn-rate RAD_PER_S` | Yaw rate of the turns in place, default 0.5 rad/s |
 | `--settle SECONDS` | Stand still that long (sim time) before driving: the IMU noise check needs at least 25 s standing still |
 | `--initial-pose-offset DX DY DYAW_DEG` | Once AMCL is active (its lifecycle state), publish a pose on `/robot1/initialpose`: the true pose moved by DX, DY metres (map frame) and turned by DYAW_DEG degrees, covariance 0.5² m² and 0.2² rad². AMCL then starts from a wrong pose and must find the right one. The pose goes out once the publisher is 3 s old, and again (up to 3 times) until AMCL answers on `amcl_pose` |
+| `--cmd-topic TOPIC` | The topic for the commands, relative to the namespace. Default `cmd_vel`, straight to the base, as for mapping and Phase 2's drives; refused while Nav2 runs (below). `cmd_vel_teleop` drives through `twist_mux`, which gives it priority over Nav2, and with `navigation:=true` through the collision monitor |
 | `--namespace NS` | The robot, default `robot1` |
 | `--dry-run` | Print the waypoints, the length and the expected time (the route driven by an ideal robot), and exit without touching the ROS graph |
 
-**Commands at 20 Hz, stamped in sim time.** `diff_drive_controller` brakes when its newest
-command is older than `cmd_vel_timeout` (`controllers.yaml`), and it measures that age from the
-command's header stamp, in sim time. So the driver publishes `TwistStamped` on
-`/robot1/cmd_vel` every 0.05 s while driving, also when the command does not change, stamped
-with the node's sim-time clock. A wall-clock stamp would be wrong in simulation (plan R1). The
-publisher is reliable and keeps only the newest command (depth 1, the command velocity QoS of
-the ROS 2 engineering skill): a queued old command is worse than a lost one. The driver logs this
-QoS when it starts to drive, because `ros2 topic info -v` cannot show the depth: discovery does
-not carry the history setting, so it prints `History (Depth): UNKNOWN`.
+**Commands at 20 Hz, stamped in sim time.** `diff_drive_controller` brakes when its newest command
+is older than `cmd_vel_timeout` (`controllers.yaml`), and it measures that age from the command's
+header stamp, in sim time. So the driver publishes `TwistStamped` on `/robot1/cmd_vel` (or the
+`--cmd-topic`) every 0.05 s while driving, also when the command does not change, stamped with the
+node's sim-time clock; twist_mux passes the stamp on unchanged. A wall-clock stamp would be wrong
+in simulation (plan R1). The publisher is reliable and keeps only the newest command (depth 1, the
+command velocity QoS of the ROS 2 engineering skill): a queued old command is worse than a lost
+one. The driver logs this QoS when it starts to drive, because `ros2 topic info -v` cannot show the
+depth: discovery does not carry the history setting, so it prints `History (Depth): UNKNOWN`.
 
-**The first command only once the controller listens.** DDS delivers messages only between a
+**The first command only once the receiver listens.** DDS delivers messages only between a
 publisher and a subscription that discovery has matched, a fraction of a second after the
 publisher is created, and it matches the two ends separately. A command that reaches the
 controller before its end knows the publisher is dropped and sent again later, by then too old
 for `cmd_vel_timeout`: in one mapping run the first four commands were ignored that way and the
-robot started late. So the driver waits until ROS lists `diff_drive_controller`'s subscription
-to `/robot1/cmd_vel` and its publisher is matched with every subscription listed (a count above
-zero is not enough: a bag recorder that records `/robot1/cmd_vel` may be matched first). The
+robot started late. So the driver waits until ROS lists the receiver's subscription to its topic
+(`diff_drive_controller` on `/robot1/cmd_vel`, `twist_mux` on `/robot1/cmd_vel_teleop`, any
+subscription on another topic) and its publisher is matched with every subscription listed (a
+count above zero is not enough: a bag recorder that records the topic may be matched first). The
 controller's end cannot be checked from the driver, so the first command also waits until the
 driver has run for 3 s (`DISCOVERY_SETTLE`). A subscription whose QoS does not fit the
 publisher's is never matched, for example `ros2 topic echo /robot1/cmd_vel --qos-durability
@@ -107,13 +113,31 @@ behind its commands still stops on the waypoint. On a simulated robot that sees 
 acts 0.1 s late, the driver stays within 1 cm of the route at 1.2 m/s; without the braking
 reserve it left the route by 0.28 m.
 
+**Not on `cmd_vel` while Nav2 runs** (plan S5). With `navigation:=true` the collision monitor
+publishes the base's commands on `cmd_vel` after checking them against the safety fields. A
+driver there would bypass the fields and fight the monitor's commands, so `drive_route` refuses
+`cmd_vel` while Nav2's collision monitor runs in the namespace, before it sends anything:
+
+```text
+[ERROR] [robot1.drive_route]: refused: Nav2's collision monitor runs in /robot1: commands on /robot1/cmd_vel would go straight to the base, past its safety fields, and fight its own commands there. Drive through twist_mux instead, which the monitor checks: --cmd-topic cmd_vel_teleop
+```
+
+It looks for the monitor once it has run 3 s, and again just before its first command. DDS
+discovery tells a new node about the other nodes' endpoints before their names: one node listed 2
+of the simulation's 39 nodes after 1 s and all of them after 4 s, while the monitor's lifecycle
+service `get_state` was known after 0.5 s. So the driver first waits (up to 10 s) until the node
+behind every endpoint on its topic has a name, then counts any of three signs: a node named
+`collision_monitor` in the namespace, its `get_state` service, or a publisher of that name on the
+topic. A first version that looked for the node name alone, 3 s after the start, missed the
+monitor and drove the smoke route on `cmd_vel` next to Nav2.
+
 **Exit codes:** 0 the route was driven; 1 it could not be (no ground truth within 30 s, AMCL
 not active within 60 s or not answering the initial pose, the robot more than 0.5 m from the
-route's start, `diff_drive_controller` not receiving the commands within 30 s, no progress for
-10 s, or the simulation clock stopped);
-2 a bad argument; 130 stopped by Ctrl-C. Before every exit
-the robot is commanded to stop. If the driver dies anyway, the controller's timeout stops the
-robot: that is what the timeout is for.
+route's start, the receiver not getting the commands within 30 s, no progress for 10 s, or the
+simulation clock stopped); 2 a bad argument, or `cmd_vel` while Nav2's collision monitor runs;
+130 stopped by Ctrl-C. Once it has sent a command, the robot is commanded to stop before every
+exit; refused, it sends nothing at all. If the driver dies anyway, the controller's timeout stops
+the robot: that is what the timeout is for.
 
 **Measured in Gazebo** (2026-11-07 and 2026-11-08): the survey takes 9 min 40 s of sim time at
 0.4 m/s with turns at 0.2 rad/s (175.6 m), and 7 min 12 s at 0.5 m/s with the default turns; the
@@ -123,6 +147,16 @@ after it was sent. The driver uses about 0.4 of a CPU core: it is a Python node 
 and `/clock` ticks 1000 times a second. The driver acts on Ctrl-C between its callbacks, within
 0.05 s, and ignores a second Ctrl-C while it is stopping the robot, so the stop (two zero
 commands over 0.2 s) always finishes.
+
+**Measured with twist_mux** (2026-11-29, stage S5, headless, 1 ms): with Nav2 running, the default
+`cmd_vel` was refused 3 s after the start, exit code 2, and an echo on `/robot1/cmd_vel` saw
+nothing from the driver; `--cmd-topic cmd_vel_teleop` drove the smoke route through twist_mux and
+the collision monitor, 24.0 m in 1 min 21 s at 0.4 m/s, and stopped 0.02 m from the last waypoint.
+Without navigation, `--cmd-topic cmd_vel` drove Phase 2's acceptance drive (the survey at 0.5 m/s
+after 30 s standing, AMCL started 0.3 m, -0.3 m and 8° off): 175.6 m in 7 min 12 s of sim time, as
+in Phase 2, and the robot stopped 0.02 m from the last waypoint; `evaluate_localization --odometry`
+on its bag passed 8 of 8 checks (AMCL converged after 0.78 m and stayed within 0.075 m; the EKF's
+worst straight 0.221 %).
 
 ### evaluate_localization
 
@@ -509,8 +543,8 @@ the robot at its spawn. It does this, in order:
 |---|---|
 | `ground_truth/odom` | The truth: paths, end errors, where the robot stood during a hold, zones |
 | `odom`, `odom/wheel`, `amcl_pose` | `evaluate_localization` on the same bag: AMCL during the goals, odometry |
-| `cmd_vel_nav`, `cmd_vel_smoothed`, `cmd_vel` | The velocity chain: command age, the monitor's delay and holds |
-| `cmd_vel_mux`, `cmd_vel_teleop` | The same chain once twist_mux arrives (stage S5) |
+| `cmd_vel_nav`, `cmd_vel_smoothed`, `cmd_vel_mux`, `cmd_vel` | The velocity chain: command age, the monitor's delay and holds. `cmd_vel_mux` is twist_mux's output, the monitor's input (stage S5) |
+| `cmd_vel_teleop` | Teleop's commands, if someone drives by hand during the run |
 | `collision_monitor_state` | The monitor's state, published when it changes |
 | `speed_limit` | The speed zones' limit (stage S6b) |
 | `plan` | Nav2's paths |
@@ -518,9 +552,9 @@ the robot at its spawn. It does this, in order:
 | `navigate_to_pose/_action/status` | When each goal ran and how it ended, in the bag itself. It is a hidden topic (a name part starts with `_`), so the recorder gets `--include-hidden-topics`; with an explicit list that adds nothing else |
 | `/rosout` | The log: the events of `evaluate_navigation` |
 
-Topics that do not exist yet (`cmd_vel_mux` and `cmd_vel_teleop` before stage S5, `speed_limit`
-before S6b) stay in the list: the recorder subscribes to a listed topic once it appears, and
-`nav_benchmark` names the ones without a publisher. Without scans the bag grows by about 9 MB a
+Topics without a publisher yet (`cmd_vel_teleop` while nobody drives by hand, `speed_limit`
+before stage S6b) stay in the list: the recorder subscribes to a listed topic once it appears,
+and `nav_benchmark` names the ones without a publisher. Without scans the bag grows by about 9 MB a
 minute (the ten goals of the baseline below: 45 MB).
 
 **The run folder** is the bag folder itself. rosbag2 reads only the files its `metadata.yaml`
@@ -578,7 +612,7 @@ status topic alone, and the goal indices, poses and error codes are unknown.
 | Real-time factor | `measure_load`'s mean | `[PASS]` if at least 0.95 |
 | The run rules | `measure_load`'s warnings: no Gazebo statistics, a suspend, MemAvailable below 1.5 GiB | `[PASS]` if none (plan section 3.6) |
 | Time, path, recoveries, end error | Per goal: the window's length; the ground-truth path length; Nav2's recovery count; ground truth at the window's end against the goal pose | Information |
-| The monitor's delay | The receive time on `cmd_vel` minus that on the monitor's input for the same stamp (the monitor copies the header). The input is `cmd_vel_mux` from stage S5; until then it is `cmd_vel_smoothed`, and the report says so | Information |
+| The monitor's delay | The receive time on `cmd_vel` minus that on the monitor's input for the same stamp (the monitor copies the header). The input is `cmd_vel_mux` since stage S5; a bag recorded before it has none, so the report measures from `cmd_vel_smoothed` and says so | Information |
 | Monitor holds | Below | Information (the stall fix is judged on it) |
 | Events from `/rosout` | Per goal: `Ignoring the received message` (a command already older than the timeout when it arrived), `Control loop missed its desired rate`, `KeepoutFilter: Pose is in keepout zone`, `Start occupied`, `Velocity is not covered by any of the velocity polygons`; and, for the stalls, the progress checker's `Failed to make progress`, the controller's `detected collision ahead` and the recoveries the behavior server ran (spin, wait). The monitor's changes to `STOP`, for an obstacle or for an `invalid source`, come from `collision_monitor_state` | Information |
 | Keepout entries and clearances | Ground-truth poses during goals at which the robot's unpadded outline overlaps a keepout zone's true polygon; the smallest clearance per zone; per goal, the smallest distance from the ground-truth centre to a planning core (the zone grown 0.65 m) | Information, "no masks loaded" (judged from stage S6b) |
@@ -599,13 +633,13 @@ and heading; within the goal checker's 0.10 m and 0.10 rad, plus AMCL's error, f
 succeeded), and the monitor's hold time: in all, the longest hold, and how many holds lasted over
 2 s.
 
-**The monitor holds.** The collision monitor sits between the velocity smoother and the base. For
-every input message that is not zero it either passes the command on, sends zero (`STOP`: an
-obstacle is inside the field of the command's velocity band) or sends nothing at all (once it has
-sent zeros for `stop_pub_timeout`, 1.0 s, or while it is inactive). Each input message is matched
-with the monitor's output by its stamp, and an input the monitor did not pass counts as held for
-the time until the next input (at most 0.15 s). A **hold** is an unbroken run of such inputs while
-a goal runs. Each hold over 2 s is listed with:
+**The monitor holds.** The collision monitor sits between twist_mux (the velocity smoother before
+stage S5) and the base. For every input message that is not zero it either passes the command on,
+sends zero (`STOP`: an obstacle is inside the field of the command's velocity band) or sends
+nothing at all (once it has sent zeros for `stop_pub_timeout`, 1.0 s, or while it is inactive).
+Each input message is matched with the monitor's output by its stamp, and an input the monitor did
+not pass counts as held for the time until the next input (at most 0.15 s). A **hold** is an
+unbroken run of such inputs while a goal runs. Each hold over 2 s is listed with:
 
 - when it started and how long it lasted, split into the time the monitor sent zeros and the
   time it sent nothing;
@@ -768,3 +802,117 @@ the laptop does less than half the work, but the robot stops further from its go
 a goal by AMCL's estimate, and at 5 ms AMCL is off, because the EKF's odometry is about 11 % long
 ([above](#odometry---odometry)). The world files keep 1 ms; the stage's whole table and its reasons
 are in the [warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared).
+
+### Measured with twist_mux (stage S5)
+
+Stage S5 put `twist_mux` between the velocity smoother and the collision monitor, one more hop
+for every command of Nav2. Goals 1-20 once more on 2026-11-29, as in S4 (a fresh launch, the
+robot at its spawn, headless, the world file's 1 ms step, the performance power profile, nothing
+else running), in two runs.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | Holds: in all, the longest | End error mean / max | Cores: Gazebo / `nav2_container` / twist_mux / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|---|
+| S4, 1 ms, no mux | 20 of 20 | 446.0 s | 0.081 / 0.082 s | 1.2 s, 0.6 s | 0.060 / 0.150 m | 1.02 / 1.03 / - / 2.96 | 1.000 (0.997) |
+| S5, run 1 | 20 of 20 | 462.0 s | 0.081 / 0.082 s | 10.9 s, 10.1 s (goal 10) | 0.066 / 0.152 m | 1.05 / 1.06 / 0.07 / 3.09 | 1.000 (0.997) |
+| S5, run 2 | 20 of 20 | 447.6 s | 0.082 / 0.082 s | 1.9 s, 0.7 s | 0.066 / 0.161 m | 1.13 / 1.16 / 0.07 / 3.36 | 0.998 (0.986) |
+
+Both runs passed 6 of 6 checks, and no base timeout came while the robot moved. twist_mux passed
+on every command of Nav2's (9351 and 9076), its stamp unchanged, within 1 ms for 99 % of them and
+2 ms at most (receive times in sim time, 1 ms apart at the finest), and costs 0.07 cores. The
+monitor's delay, now measured from `cmd_vel_mux`, stayed at 20 ms median and 31-32 ms at most, as
+from `cmd_vel_smoothed` in S4. The run's total varies with the laptop's heat (98 °C at most).
+
+Run 1's 10.1 s hold is the stall the stall fix left open ([above](#measured-after-the-stall-fix)),
+at goal 10, the tightest goal of the set (0.580 m clear), next to the south wall. In all ten runs
+of goals 1-20 since the stall fix the longest hold was at this goal, 0.4-0.8 s. Those short holds
+most likely end because RPP's slow-down for the goal, over its last 0.6 m
+(`approach_velocity_scaling_dist`), lowers the command into a smaller band (not measured). In run
+1 the robot stopped at x 15.51, y -1.08, heading -0.44 rad, 0.70 m from the goal, outside those
+0.6 m: the open-loop velocity smoother kept 0.50-1.00 m/s (band `fast`), the monitor kept `STOP
+'velocity_fields'`, and after 10 s the progress checker failed the controller; a costmap clear
+followed and the goal succeeded, 0.15 m from its pose. twist_mux does not take part in that
+decision: it passed every command on unchanged. Run 2 held the robot 0.7 s at the same goal.
+
+## Safety scenarios
+
+`safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
+bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`; Phase 3b adds the
+cases that spawn test bodies round the robot (`coverage`, `turn_in_place`, `stopping`,
+`dropped_box`).
+
+```bash
+# Terminal 1: the simulation with Nav2, without windows
+ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false rviz:=false
+# Terminal 2, once every node is active [3] (ros2 lifecycle get), the robot standing at its spawn
+ros2 run warehouse_system_tests safety_scenarios --list
+ros2 run warehouse_system_tests safety_scenarios mux_override
+```
+
+| Option | Meaning |
+|---|---|
+| `CASE ...` | The cases to run, one after the other: `mux_override` |
+| `--list` | List the cases with the stage each comes from, and exit |
+| `--goal LOCATION` | `mux_override`'s goal, a named location of the location registry (`ros2 run warehouse_ops navigate --list` prints them); default `pick_4_07` |
+| `--out DIR` | The run folder: each case records into `DIR/<case>`, which must not exist yet, and `DIR/results.json` keeps every case's checks and numbers. Default `bags/safety_scenarios_<date>-<time>` in the current folder |
+| `--namespace NS` | The robot, default `robot1` |
+
+**Before the cases** it checks, for up to 60 s, that ground truth arrives, AMCL is active and
+has published `amcl_pose`, `bt_navigator` and the collision monitor are active, the
+`navigate_to_pose` action answers, and `twist_mux` subscribes to `cmd_vel_teleop`. It refuses to
+run while another node publishes on `cmd_vel_teleop`, the teleop window for one: the scenarios
+drive the robot themselves.
+
+**Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`:
+ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
+`collision_monitor_state`, the `navigate_to_pose` action's status and `/rosout`. It waits until
+the recorder has subscribed, to its own `cmd_vel_teleop` publisher as well, then 3 s more, as
+`nav_benchmark` does. The case is judged from the bag afterwards, with `evaluate_navigation`'s
+reader, so the bag holds everything the verdict rests on.
+
+**mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back.
+
+1. It sends a `NavigateToPose` goal to `--goal` (default `pick_4_07`, the plan's demo goal: from
+   the spawn, a drive east across the open floor and north up aisle 4).
+2. Once ground truth shows the robot driving at 0.95 m/s or faster, near Nav2's top speed of
+   1.0 m/s, it publishes zero commands on `cmd_vel_teleop` at 20 Hz for 2 s, stamped in sim time,
+   as the teleop window does while Space is held. It publishes on `cmd_vel_teleop` itself, so
+   the window's caps play no part (plan S5).
+3. It waits for the goal's result. Two seconds are far below the progress checker's 10 s, so
+   Nav2 drives on to the goal.
+
+| Check (plan S5) | How it is measured | Limit |
+|---|---|---|
+| The robot stops | From the first zero command's stamp to the first ground-truth pose slower than 0.05 m/s (the speed over 0.1 s, as `evaluate_navigation` measures it) | 0.8 s |
+| Nav2 gets the robot back | From the last zero command's stamp to the receive time of Nav2's first command on `cmd_vel`. Nav2's commands are those with a stamp the velocity smoother gave (on `cmd_vel_smoothed`): twist_mux and the collision monitor pass stamps on unchanged | 0.7 s |
+| The goal | Nav2's result | `SUCCEEDED` |
+
+It also prints, as information: the speed at the first zero command, how far the robot rolled
+until it stood, how many of Nav2's commands reached `cmd_vel` while teleop held the robot (0,
+when twist_mux works), and when the robot drove on. The limits follow from the chain: the base
+brakes at 1.5 m/s² (`controllers.yaml`), so from 1.0 m/s it stands after 0.63 s, plus the way of
+the first zero command to the base (twist_mux, the collision monitor's 10-40 ms wait for the
+odometry transform, the base's next 10 ms update); Nav2 comes back after twist_mux's 0.5 s
+teleop timeout, plus up to one velocity smoother period (50 ms) and the monitor's wait.
+
+**Clocks.** The node runs on sim time, because its commands must carry the base's clock (plan
+R1); like `drive_route` it then receives every `/clock` message. Waits for ROS are in wall-clock
+seconds, the goal's timeout (60 s plus 4 s per metre, as in `nav_benchmark`) in sim time.
+
+**Ctrl-C** (or SIGTERM) stops the case where it is: the goal is cancelled, the recorder stopped,
+`results.json` written, exit code 130. A second Ctrl-C leaves without waiting for Nav2 to confirm
+the cancel; the recorder is still stopped, so the bag stays readable.
+
+**Exit codes:** 0 every case passes; 1 a case fails or cannot run (not ready within 60 s, the
+recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal); 2 a usage
+error (an unknown case or location, a docked pose, `DIR/<case>` exists already); 130 Ctrl-C.
+
+**Measured** (2026-11-29, headless, 1 ms, the performance power profile, the robot at its
+spawn): `mux_override` passed 3 of 3 checks. The override started at 0.96 m/s, 4.5 s
+after the goal was accepted (0.94 m/s over 0.1 s at the first zero command). The robot stood
+0.72 s after the first zero command, 0.35 m further on; no command of Nav2 reached `cmd_vel`
+during the 1.95 s of zero commands; Nav2's first command reached it 0.53 s after the last zero
+command, and the robot drove on 0.65 s after it. The goal succeeded after 32.6 s. The 0.53 s are
+twist_mux's 0.5 s teleop timeout plus the wait for the velocity smoother's next command and the
+monitor's transform wait. In an earlier run the override started at 0.8 m/s, while the robot
+was still speeding up: it stood after 0.62 s, Nav2 came back after 0.53 s, and the goal
+succeeded; the trigger is 0.95 m/s since, so the case tests the stop from near the top speed.

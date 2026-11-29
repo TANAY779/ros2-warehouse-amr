@@ -24,6 +24,8 @@
   <exec_depend>warehouse_layout</exec_depend>
   <exec_depend>warehouse_navigation</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
+  <!-- robot.launch.py: arbitrates between teleop and Nav2 (config/twist_mux.yaml) -->
+  <exec_depend>twist_mux</exec_depend>
   <!-- ros2_control_node (hardware:=mock) and the controller spawner -->
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>rviz2</exec_depend>

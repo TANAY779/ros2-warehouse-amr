@@ -9,13 +9,14 @@ driving the robot by keyboard ([Driving with teleop](#driving-with-teleop)).
 | File | What it does |
 |---|---|
 | `launch/sim.launch.py` | Everything for one simulated robot: Gazebo (world scope, `hardware:=gz` only; `gz_gui` and `physics_step` go to `warehouse_gazebo`'s `gazebo.launch.py`), the robot (`robot.launch.py`) at its spawn pose ([Where the robot spawns](#where-the-robot-spawns)), the map server (system scope, `localization:=amcl` only, which `navigation:=true` implies) and RViz. Sets `use_sim_time` for every node with `SetParameter`. RViz runs in the robot's absolute namespace with the same `/tf` remaps as the robot, and `/goal_pose` and `/clicked_point` remapped into the namespace too; it opens `robot.rviz`, `map.rviz` or `nav.rviz` |
-| `launch/robot.launch.py` | The robot scope (plan §2.3), inside `PushROSNamespace(/<namespace>)` with `/tf` and `/tf_static` remapped to the namespace: `robot_state_publisher`, the controller manager (in Gazebo, or `ros2_control_node` for mock hardware), the three controller spawners, the EKF, and slam_toolbox or AMCL ([Mapping and localization](#mapping-and-localization)) or Nav2 with AMCL ([Navigation with Nav2](#navigation-with-nav2)). Sets `use_sim_time` for its own nodes, so it also runs on its own. The namespace is absolute because the gz topic names in the URDF are: an enclosing namespace must not move the ROS side away from them. Phase 9 includes it once per robot |
+| `launch/robot.launch.py` | The robot scope (plan §2.3), inside `PushROSNamespace(/<namespace>)` with `/tf` and `/tf_static` remapped to the namespace: `robot_state_publisher`, the controller manager (in Gazebo, or `ros2_control_node` for mock hardware), the three controller spawners, the EKF, `twist_mux` ([How commands reach the base](#how-commands-reach-the-base-twist_mux)), and slam_toolbox or AMCL ([Mapping and localization](#mapping-and-localization)) or Nav2 with AMCL ([Navigation with Nav2](#navigation-with-nav2)). Sets `use_sim_time` for its own nodes, so it also runs on its own. The namespace is absolute because the gz topic names in the URDF are: an enclosing namespace must not move the ROS side away from them. Phase 9 includes it once per robot |
+| `config/twist_mux.yaml` | `twist_mux`'s inputs: teleop (`cmd_vel_teleop`, priority 100) over Nav2 (`cmd_vel_smoothed`, priority 10), both with a 0.5 s timeout, stamped; the reason for each value is next to it |
 | `rviz/robot.rviz` | RViz view of one robot: model, TF, scan (best effort), EKF and wheel odometry. Topic names are relative, so they resolve in the namespace RViz runs in. The TF display starts with the frames of the visual-only parts hidden (shell, bumpers, tote tray, stop button, status light, lidar mount, wheel hubs); tick them under TF > Frames |
 | `rviz/map.rviz` | RViz view of the map, used instead of `robot.rviz` when `localization` is not `none`: fixed frame `map`, the whole hall from above, the map (`/map`, transient local), scan, model, TF, AMCL's particle cloud and pose, the ground-truth pose (magenta arrow) and the "2D Pose Estimate" tool on the relative `initialpose` |
 | `rviz/nav.rviz` | RViz view of Nav2, used instead of `map.rviz` when `navigation:=true`: fixed frame `map`, the whole hall from above, the map, both costmaps, the planned path, the footprint, the collision monitor's field and the points it checks, the scan, AMCL's particles and the robot; the tools "2D Pose Estimate", "2D Goal Pose", "Publish Point" and "Measure" ([The navigation view](#the-navigation-view-navrviz)) |
-| `warehouse_bringup/hold_to_drive.py` | The teleop window's logic: which command to send for the keys held, and when. Plain Python, no Qt and no ROS |
-| `warehouse_bringup/connection.py` | Which clock the teleop window stamps its commands with, and the text and colour of the line at its top. Plain Python, no Qt and no ROS |
-| `warehouse_bringup/teleop_window.py` | The teleop window (Qt: key, focus and close events in, commands out) and its ROS node (parameters, the `cmd_vel` publisher in `/robot1` by default, the look at the ROS graph that chooses the clock) |
+| `warehouse_bringup/hold_to_drive.py` | The teleop window's logic: which command to send for the keys held, and when, within its speed caps (reverse, manual mode). Plain Python, no Qt and no ROS |
+| `warehouse_bringup/connection.py` | Which clock the teleop window stamps its commands with, whether its manual mode is on, and the text and colour of the line at its top. Plain Python, no Qt and no ROS |
+| `warehouse_bringup/teleop_window.py` | The teleop window (Qt: key, focus and close events in, commands out) and its ROS node (parameters, the `cmd_vel_teleop` publisher in `/robot1` by default, the look at the ROS graph that chooses the clock and the manual mode) |
 | `scripts/teleop_window.py` | Starts the window. CMake installs it as `lib/warehouse_bringup/teleop_window`, the file `ros2 run warehouse_bringup teleop_window` runs |
 
 ## Running
@@ -225,9 +226,10 @@ both publish map -> odom. Leave localization at none or amcl with navigation:=tr
 
 `robot.launch.py navigation:=true` on its own needs the map server next to it, as for AMCL.
 
-**Teleop while Nav2 runs.** Until stage S5 adds twist_mux, the teleop window and Nav2's
-collision monitor both publish on `/robot1/cmd_vel`, and teleop's commands do not pass the
-collision monitor. Cancel a goal (Ctrl-C on `send_goal`) before driving by hand.
+**Teleop while Nav2 runs.** The teleop window overrides Nav2 through twist_mux, and the
+collision monitor checks its commands too; while Nav2 runs, the window drives at 0.3 m/s at most
+(its manual mode). Cancel a goal (Ctrl-C on `send_goal`) before you drive by hand for longer
+than a few seconds: [Driving with teleop](#driving-with-teleop) says why.
 
 ### The navigation view (`nav.rviz`)
 
@@ -292,7 +294,57 @@ runs 0.060-0.074 m and 0.067-0.095 rad from it by ground truth.
 
 Two ways to drive the robot by keyboard: the teleop window of this package, which drives while
 you hold a key and stops the moment you let go, and `teleop_twist_keyboard` in a terminal, for
-when there is no desktop.
+when there is no desktop. Both send their commands to `twist_mux`, not to the base directly.
+
+### How commands reach the base (`twist_mux`)
+
+`robot.launch.py` starts `twist_mux` in the robot's namespace for every hardware (plan P3-D13,
+P3-D14). It takes commands from two inputs and forwards those of the input with the higher
+priority that has sent within its timeout (`config/twist_mux.yaml`):
+
+| Input | Topic | Priority | Timeout | Who sends |
+|---|---|---|---|---|
+| `teleop` | `cmd_vel_teleop` | 100 | 0.5 s | the teleop window, `teleop_twist_keyboard` (remapped, below), `drive_route --cmd-topic cmd_vel_teleop`, `safety_scenarios` |
+| `navigation` | `cmd_vel_smoothed` | 10 | 0.5 s | Nav2's velocity smoother, with `navigation:=true` only |
+
+Without navigation the mux's output drives the base. With navigation it goes to Nav2's collision
+monitor, which checks every command against the safety fields before the base gets it:
+
+```text
+navigation:=false   cmd_vel_teleop ─> twist_mux ─ cmd_vel ────────────────────────────> diff_drive_controller
+navigation:=true    cmd_vel_teleop ───┐
+                    cmd_vel_smoothed ─┴> twist_mux ─ cmd_vel_mux ─> collision_monitor ─ cmd_vel ─> diff_drive_controller
+```
+
+- **Teleop wins at once**, with its first command: its priority is higher. twist_mux forwards
+  each message unchanged, its stamp too, so the base still judges a command's age by the stamp
+  teleop gave it.
+- **Nav2 drives on half a second after teleop's last command**, teleop's timeout: long enough
+  that Nav2 never slips in between two teleop commands (20 Hz), nor among the three zero
+  commands the window sends when you let go.
+- **twist_mux sends nothing while both inputs are silent.** When nobody sends, the base's own
+  0.15 s `cmd_vel_timeout` brakes the robot, as before.
+- **Cancel a goal before you drive by hand for longer than a few seconds.** While teleop holds
+  the robot, Nav2's controller keeps trying, and its progress checker fails the goal once the
+  robot has not come 0.5 m closer in 10 s. That is expected. A short override, such as stopping
+  the robot for a moment, leaves the goal running, and Nav2 drives on.
+- **With Nav2, teleop does nothing while the collision monitor is inactive:** during Nav2's
+  start-up (until `ros2 lifecycle get` shows `/robot1/collision_monitor: active [3]`) and after a
+  bond reset, when the lifecycle manager takes every Nav2 server down and up again. The monitor
+  drops every command it receives while it is not active, teleop's as well as Nav2's (Nav2
+  1.3.13's `collision_monitor_node.cpp`). To drive then, bypass the mux and the monitor:
+
+  ```bash
+  ros2 run warehouse_bringup teleop_window --ros-args -r cmd_vel_teleop:=cmd_vel
+  ```
+
+  The window then publishes on `/robot1/cmd_vel`, straight to the base: no safety field checks
+  these commands, and with a goal running they fight the collision monitor's. Its top line says
+  so. Use it only to get the robot out of a corner, then restart the window without the remap.
+
+Read the chain back from the running system with check H8 of the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#checking-nav2-by-hand). Without
+navigation, `ros2 topic info -v /robot1/cmd_vel` lists one publisher, `twist_mux`.
 
 ### The teleop window
 
@@ -321,32 +373,70 @@ A small window opens. Click it, then hold keys to drive:
 | Q, Z | Driving speed up, down by 0.1 m/s |
 | E, C | Turning speed up, down by 0.1 rad/s |
 
-The window shows these keys, both speeds and the command it is sending. **The line at its top
-says whether the keys drive**, in colour:
+The window shows these keys, both speeds, the highest speeds the keys send right now, and the
+command it is sending. **The line at its top says whether the keys drive**, in colour:
 
 | Line | Meaning | The keys |
 |---|---|---|
-| Green: "Ready: the robot listens on /robot1/cmd_vel" | The robot listens, and the clock is chosen (the line says which) | drive |
-| Amber | Looking for the robot (the first 2 s), choosing the clock (up to 2 s after the robot appears), or waiting for the first `/clock` message | send nothing yet |
-| Red: "Nothing listens on /robot1/cmd_vel" | No robot on that topic. The simulation is not running, it runs with another `ROS_DOMAIN_ID` (the line shows the window's), or the robot is in another namespace. A robot it finds in another namespace is named, with the `-r __ns:=` to use | send nothing |
+| Green: "Ready: the robot listens on /robot1/cmd_vel_teleop. Manual mode ..." | twist_mux listens, and the clock is chosen. The line says whether the manual mode is on (below) and which clock stamps the commands | drive |
+| Amber | Looking at the ROS graph: the first 2 s, and once the robot appears, until the graph has stopped changing for 3 s (at most 10 s), so the clock and the manual mode are decided before the first command; or waiting for the first `/clock` message | send nothing yet |
+| Red: "Nothing listens on /robot1/cmd_vel_teleop" | No twist_mux on that topic. The simulation is not running, it runs with another `ROS_DOMAIN_ID` (the line shows the window's), or the robot is in another namespace. A robot it finds in another namespace is named, with the `-r __ns:=` to use | send nothing |
 | Red: "Sim time, but nothing publishes /clock" | The simulation has stopped, or `use_sim_time:=true` was given for `hardware:=mock` | send nothing |
 
-The terminal shows the same: the topic at the start, the clock once it is chosen, and every
-change to green or red.
+The terminal shows the same: the topic and its QoS at the start, the clock once it is chosen,
+and every change to green or red, or of the manual mode.
 
-**The namespace.** The window's node starts in `/robot1`, so the relative topic `cmd_vel`
-becomes `/robot1/cmd_vel`. `--ros-args -r __ns:=/robot2` replaces that namespace (ROS applies
-the remap over the one the code gives), and `-r __ns:=/` gives none: `/cmd_vel`.
+**The manual mode** (plan Q2 (b)). While Nav2 runs, the window drives in its manual mode: forward
+and backward at most `manual_mode_speed`, 0.3 m/s, whatever driving speed Q has set. 0.3 m/s is
+the lowest cap of the warehouse's speed zones, so manual driving keeps every zone's limit;
+commercial AMRs are driven by hand the same way, at reduced speed with their safety fields on.
+The turning speed is not capped. The window knows that Nav2 runs when Nav2's collision monitor
+exists in its namespace: a node named `collision_monitor`, or that node's `get_state` service,
+which discovery reports earlier. It looks five times a second, so the mode follows Nav2 as it
+comes and goes. The top line says which mode is on:
+
+- `Manual mode: Nav2's collision monitor runs in /robot1, so the keys drive at most 0.30 m/s, forward and backward.`
+- `Manual mode off: no collision monitor in /robot1, so the keys drive up to 1.20 m/s forward and 0.30 m/s backward.`
+
+The speed Q sets stays as it is: only the commands are capped, so the speed comes back once Nav2
+stops.
+
+**Backwards at most 0.3 m/s** (`max_reverse_speed`), with or without Nav2: the base cannot
+reverse faster (`controllers.yaml`), and the collision monitor's `reverse` field covers commands
+down to -0.3 m/s; a faster reverse command would select the large `catch_all` field instead
+(plan §3.4). Before stage S5 the window reversed as fast as it drove forward, and the base
+clamped it.
+
+**Why it looks until the graph stops changing.** DDS discovery tells a new node about the rest
+of the system over a few seconds, and not always in the same order. With Nav2 running, a new
+node saw the collision monitor and `/clock`'s publisher within 0.1-0.6 s in three tries, but in
+another after 2.2 s and 3 s, and the graph went quiet for up to 2.4 s before its last change
+(stage S5). A window that decided after a fixed 2 s once turned green in the manual mode's "off"
+state, 0.2 s before it saw the collision monitor, and took Gazebo for mock hardware: for one
+second it stamped its commands with wall time, which the base never sees as old. So once the
+robot listens, the window waits until the numbers of nodes, topics and services have stayed the
+same for 3 s, at most 10 s, and decides then. That verdict holds while the robot listens, so a
+command-line tool started later does not hold the keys back.
+
+**The namespace.** The window's node starts in `/robot1`, so the relative topic `cmd_vel_teleop`
+becomes `/robot1/cmd_vel_teleop`. `--ros-args -r __ns:=/robot2` replaces that namespace (ROS
+applies the remap over the one the code gives), and `-r __ns:=/` gives none: `/cmd_vel_teleop`.
+
+**The QoS.** The window publishes reliable, volatile, keep last 1: the command velocity profile
+of the ROS 2 engineering skill. Only the newest command is kept, because a queued old command is
+worse than a lost one. It logs this at the start, because `ros2 topic info -v` cannot show the
+depth (it prints `History (Depth): UNKNOWN`).
 
 **The clock.** The controller judges a command's age from its header stamp, on its own clock:
 sim time in Gazebo, wall time with `hardware:=mock`. A stamp from the other clock either never
 gets old (wall time in Gazebo: the controller never brakes by itself, plan R1) or is always too
-old (sim time with mock hardware: every command is ignored). So the window chooses its clock
-from what it finds, five times a second:
+old (sim time with mock hardware: every command is ignored). twist_mux passes the stamp on
+unchanged. So the window chooses its clock from what it finds, five times a second:
 
 - As soon as `/clock` has a publisher (Gazebo is running): sim time, and it stays on sim time.
-- Once the robot has listened for 2 s and nothing publishes `/clock`: wall time (mock
-  hardware). If `/clock` appears later after all, it switches to sim time.
+- Once the robot has listened for 2 s, the window's view of the ROS graph has stopped changing
+  and nothing publishes `/clock`: wall time (mock hardware). If `/clock` appears later after
+  all, it switches to sim time.
 - Until one of these holds, the line is amber and the keys send nothing.
 - `-p use_sim_time:=true` sets sim time from the start. `-p use_sim_time:=false` changes
   nothing: false is ROS's default, so the window cannot tell it from not given, and with Gazebo
@@ -365,6 +455,10 @@ No `stamped` parameter: the window always publishes `TwistStamped`.
    with no robot ("not sent: see the line at the top"). If it changes, the keys arrive and the
    line at the top says why the robot does not move; if it does not, the window does not get
    the keys (step 1).
+5. With `navigation:=true`, the line is green and the Command line follows the keys, but the
+   robot stands: is Nav2's collision monitor active (`ros2 lifecycle get
+   /robot1/collision_monitor`)? While it is not, nothing reaches the base; drive with the
+   bypass above.
 
 What it does, once the line is green:
 
@@ -375,9 +469,9 @@ What it does, once the line is green:
    ignores them.
 2. **Letting go stops the robot at once.** When the last key is released, the window publishes a
    zero command from inside the release event, two more 50 and 100 ms later, then nothing. More
-   than one, because the controller subscribes best effort, so a lost message is not resent.
-   Publishing nothing afterwards leaves `cmd_vel` free for other command sources, such as Nav2
-   from Phase 3.
+   than one, because twist_mux and the controller subscribe best effort, so a lost message is
+   not resent. Publishing nothing afterwards hands the robot back: twist_mux lets Nav2's
+   commands through again half a second after the last zero command.
 3. **Losing the keyboard stops the robot too** (a dead-man switch). Clicking another window,
    closing the window or Ctrl-C in its terminal publishes one zero command. The window does not
    see the release of a key that was down at that moment, so it forgets the key: press it again
@@ -388,7 +482,9 @@ never learns that you released a key. It publishes one command per key event and
 stopping to `cmd_vel_timeout`, and a held key stops the robot for 0.2-0.3 s before the desktop's
 auto-repeat starts. A window receives a press and a release event for every key. Measured in
 headless Gazebo on 2026-11-06 at teleop_twist_keyboard's speeds (0.5 m/s, 1.0 rad/s), the real
-window driven offscreen by synthetic key events, ground truth, 3 runs each:
+window driven offscreen by synthetic key events, ground truth, 3 runs each, when both published
+on `cmd_vel` directly (before twist_mux; the mux passed each command on within the 1 ms that a
+recording in sim time can tell apart, measured on 2026-11-29):
 
 | | Teleop window | teleop_twist_keyboard |
 |---|---|---|
@@ -406,9 +502,9 @@ seconds and covers speed² ÷ (2 × deceleration).
 takes 0.2 s (0.3 ÷ 1.5 and 0.6 ÷ 3.0). Measured: the robot stands still 0.21 s after a release,
 3.1 cm or 3.5° further on, against 0.34 s and 8.3 cm or 9.7° at 0.5 m/s and 1.0 rad/s. A tap
 moves it less, because it never reaches full speed: 0.7 cm or 1.7° for a 0.1 s tap, 0.2 cm or
-0.4° for 0.05 s. Raise the speeds with Q and E to cross the warehouse; its speed zones are a
-guide (0.5 m/s in the pick aisles, 0.3 m/s at the packing area and the staff crossing, in
-`warehouse_layout/config/layout.yaml`).
+0.4° for 0.05 s. Without Nav2, raise the speeds with Q and E to cross the warehouse; its speed
+zones are a guide (0.5 m/s in the pick aisles, 0.3 m/s at the packing area and the staff
+crossing, in `warehouse_layout/config/layout.yaml`). With Nav2 the manual mode keeps 0.3 m/s.
 
 Parameters, given with `-p name:=value` at the start. The window reads them once, so
 `ros2 param set` refuses them.
@@ -419,6 +515,8 @@ Parameters, given with `-p name:=value` at the start. The window reads them once
 | `angular_speed` | `0.6` | Turning speed at the start, rad/s |
 | `max_linear_speed` | `1.2` | Highest driving speed Q sets, m/s (the controller's forward limit) |
 | `max_angular_speed` | `2.0` | Highest turning speed E sets, rad/s (the controller's limit) |
+| `max_reverse_speed` | `0.3` | Highest backward speed the keys send, whatever the driving speed, m/s (the controller's reverse limit) |
+| `manual_mode_speed` | `0.3` | Highest speed, forward and backward, while Nav2's collision monitor runs in the namespace (the manual mode), m/s (the lowest speed zone's cap) |
 | `publish_rate` | `20.0` | Commands per second while a key is held; at least 10, the rule in `controllers.yaml` |
 | `frame_id` | `base_footprint` | `header.frame_id` of the commands |
 
@@ -426,27 +524,54 @@ Write a decimal point (`linear_speed:=1.0`, not `1`): ROS refuses an integer for
 floating-point parameter.
 
 How the code is split, so that each part can be read and run on its own: `hold_to_drive.py` decides
-which command to send and when, and `connection.py` which clock to use and what the line at
-the top says, both with no Qt and no ROS; `teleop_window.py` turns Qt events into calls to
-them, looks at the ROS graph, and publishes what they return. The window runs in the main
-thread, as Qt requires; the ROS callbacks (the graph check, the `/clock` subscription behind
-sim time, the parameter services) run in a second thread.
+which command to send and when, within the reverse and manual-mode caps, and `connection.py`
+which clock to use, whether the manual mode is on and what the line at the top says, both with
+no Qt and no ROS; `teleop_window.py` turns Qt events into calls to them, looks at the ROS graph,
+and publishes what they return. The window runs in the main thread, as Qt requires; the ROS
+callbacks (the graph check, the `/clock` subscription behind sim time, the parameter services)
+run in a second thread. The window applies the manual mode's cap before each command, and the
+node caps once more as it publishes, in case the mode changed in between.
 
 The window needs a desktop; over SSH, use teleop_twist_keyboard.
+
+**Measured in stage S5** (2026-11-29, headless Gazebo, 1 ms; the real window offscreen, driven by
+synthesized key events; `ros2 topic echo /robot1/cmd_vel_teleop` and ground truth alongside):
+
+| | With Nav2 (`navigation:=true`) | Without Nav2 (`localization:=amcl`) |
+|---|---|---|
+| The top line | `Manual mode: Nav2's collision monitor runs in /robot1, ...` | `Manual mode off: no collision monitor in /robot1, ...` |
+| Green after the window started | 3.9 s and 6.0 s (two starts), sim time chosen at once | 5.6 s, sim time chosen at once |
+| ↑ held at the window's top speed, 1.20 m/s | 0.30 m/s sent; the robot drove at 0.30 m/s | 1.20 m/s sent; the robot reached 0.80 m/s in the 1 s hold (0.8 m/s²) |
+| ↓ held at 1.20 m/s | -0.30 m/s sent; the robot reversed at 0.30 m/s | -0.30 m/s sent; the robot reversed at 0.30 m/s |
+
+With `-r cmd_vel_teleop:=cmd_vel` (no Nav2) the window published on `/robot1/cmd_vel`, 11
+commands of -0.30 m/s for a 0.5 s hold of ↓ and then three zero commands, and its top line
+ended with "These commands go straight to the base: twist_mux and the collision monitor do not
+see them." The plan's "See it": during `ros2 run warehouse_ops navigate --to pick_4_07`, with
+Nav2 driving, the window held ↑ for 2 s at its default speed. The robot drove at 0.300 m/s by
+ground truth, none of Nav2's commands reached the base meanwhile, and Nav2's reached it again
+0.55 s after the window's last zero command, 0.70 s after the key was released; the goal
+succeeded after 29.5 s.
 
 ### teleop_twist_keyboard (in a terminal)
 
 ```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard \
-  --ros-args -r __ns:=/robot1 -p stamped:=true -p use_sim_time:=true
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r __ns:=/robot1 \
+  -r cmd_vel:=cmd_vel_teleop -p stamped:=true -p use_sim_time:=true
 ```
 
-- `-r __ns:=/robot1` puts teleop in the robot's namespace, so it publishes `/robot1/cmd_vel`.
-- `stamped:=true`: Jazzy's `diff_drive_controller` 4.42 accepts only `TwistStamped`.
+- `-r __ns:=/robot1` puts teleop in the robot's namespace, and `-r cmd_vel:=cmd_vel_teleop`
+  sends its commands to twist_mux's teleop input, `/robot1/cmd_vel_teleop`, so they override
+  Nav2 and, with navigation, pass the collision monitor. Without the second remap it publishes on
+  `/robot1/cmd_vel`, straight to the base: the same bypass as the window's above.
+- `stamped:=true`: Jazzy's `diff_drive_controller` 4.42 accepts only `TwistStamped`, and
+  twist_mux here only takes stamped commands too (`use_stamped`).
 - `use_sim_time:=true` (Gazebo only; leave it out for `hardware:=mock`): the controller computes
   the age of a command from its header stamp and brakes once the newest command is older than
   `cmd_vel_timeout` (0.15 s). A wall-clock stamp is decades ahead of sim time, never looks old,
   and the robot keeps driving after you release the key (plan R1).
+- It has no manual mode and no reverse cap. While Nav2 runs, start it with `-p speed:=0.3`, so
+  it drives at the manual mode's 0.3 m/s (its default is 0.5 m/s), and do not raise it.
 
 It reads characters from the terminal, so it needs no desktop, but it never sees a key release:
 it publishes one command per key event and nothing when you let go, so each command drives the
@@ -460,14 +585,16 @@ robot for 0.15 s before it brakes. Measured in Gazebo on 2026-11-06, at its 0.5 
   with a short stop (see [below](#things-that-look-wrong-but-are-not)).
 
 Both ways, the controller's hard limits (1.2 m/s forward, 0.3 m/s reverse, 2 rad/s) apply
-whatever teleop asks for: above 0.3 m/s, the window shows the backward command it sends, and the
-robot reverses at 0.3 m/s.
+whatever teleop asks for. The window never asks for more than 0.3 m/s backward;
+teleop_twist_keyboard can, and the robot then reverses at 0.3 m/s.
 
 ## Checking the robot by hand
 
 ```bash
 ros2 control list_controllers -c /robot1/controller_manager    # three controllers, all active
-ros2 topic info -v /robot1/cmd_vel     # TwistStamped; diff_drive_controller subscribes, best effort
+ros2 topic info -v /robot1/cmd_vel     # TwistStamped; diff_drive_controller subscribes, best effort;
+                                       # twist_mux publishes (with navigation: collision_monitor, docking_server)
+ros2 topic info -v /robot1/cmd_vel_teleop   # twist_mux subscribes; the teleop window publishes while open
 ros2 topic info -v /robot1/tf          # publishers: robot_state_publisher and ekf_filter_node
 ros2 topic echo /robot1/odom/wheel --field child_frame_id      # base_footprint, no prefix
 ros2 topic hz /robot1/scan             # 10 Hz (when Gazebo runs at real time)
@@ -480,6 +607,12 @@ ros2 run rqt_tf_tree rqt_tf_tree --ros-args -r /tf:=/robot1/tf -r /tf_static:=/r
 
 - `diff_drive_controller` logs `Velocity command timed out. Braking.` once per second whenever
   no command is arriving, including at rest. That is `cmd_vel_timeout` at work.
+- Without navigation, `ros2 topic info /robot1/cmd_vel_smoothed` shows one subscription and no
+  publisher: twist_mux subscribes to its Nav2 input in every mode, and only Nav2's velocity
+  smoother would publish there.
+- With navigation, holding a key in the teleop window does nothing for the first seconds after
+  the launch: Nav2's collision monitor is not active yet and drops every command (see
+  [How commands reach the base](#how-commands-reach-the-base-twist_mux)).
 - A held teleop_twist_keyboard key moves the robot a little, stops it for 0.2-0.3 s, then drives
   on smoothly. The desktop repeats a held key only after a delay (GNOME: 500 ms, then every
   30 ms), teleop sends nothing in that gap, and `cmd_vel_timeout` (0.15 s) brakes the robot until
