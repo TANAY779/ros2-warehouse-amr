@@ -8,10 +8,12 @@ A simulated warehouse in which autonomous mobile robots (AMRs) will fulfil order
 themselves, scan inventory and work as a fleet. It is being built with ROS 2 Jazzy, Nav2 and
 Gazebo Harmonic, one phase at a time, and each phase will end with a recorded demo.
 
-> **Status:** Phases 1 and 2 are done. Our own robot drives by keyboard teleop in a warehouse
-> generated from one layout file, has mapped it with slam_toolbox, and localizes on that map with
-> AMCL, within 0.10 m of the true pose. Phase 3 (navigation with keep-out and speed zones) is
-> next. Phase 1's demo GIF is still to be recorded.
+> **Status:** Phases 1 and 2 are done, and Phase 3a, Nav2 navigation, has met its acceptance. Our
+> own robot drives itself with Nav2 to goal poses and named locations in a warehouse generated
+> from one layout file, localized by AMCL on a map it made with slam_toolbox. Teleop overrides
+> Nav2 through `twist_mux`, checked by the same safety fields. Next are Phase 3a's review and tag,
+> then Phase 3b: keep-out and speed zones, the safety fields judged in Gazebo, and two low corner
+> lidars (robot revision C). Phase 1's demo GIF is still to be recorded.
 
 ## Roadmap
 
@@ -26,7 +28,7 @@ Gazebo Harmonic, one phase at a time, and each phase will end with a recorded de
 The full phased plan is in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md); design decisions are
 recorded in [docs/decisions/](docs/decisions/).
 
-## Phase 3a (in progress): Nav2 navigation
+## Phase 3a: Nav2 navigation
 
 ![Nav2 drives the robot from its spawn to the pick location pick_4_07; on the way teleop takes priority through twist_mux for 2 s, the robot stops, and Nav2 drives on](docs/media/phase-03a-navigation.gif)
 
@@ -34,6 +36,30 @@ Nav2 drives the robot from its spawn to the pick location `pick_4_07`: the orang
 plan, and the trail is the robot's outline, darker where it drove faster. On the way, teleop
 takes priority through `twist_mux` for 2 s: the robot stops, then Nav2 drives on to the goal.
 A 30-second drive, shown in 26 seconds.
+
+- **Nav2 per robot.** `navigation:=true` starts AMCL and Nav2's servers in one process in the
+  robot's namespace. Smac 2D plans, the Rotation Shim and Regulated Pure Pursuit follow the path
+  at up to 1.0 m/s, and Nav2 never reverses
+  ([ADR-009](docs/decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md)).
+- **Named locations.** `ros2 run warehouse_ops navigate --to pick_2_03` sends the robot to a pose
+  of the location registry, by name.
+- **One path for every command.** Teleop and Nav2 both pass `twist_mux` and then the collision
+  monitor's safety fields; while Nav2 runs, the teleop window drives at 0.3 m/s at most.
+- **Measured, not tested.** In three runs of a frozen set of 50 goals, Nav2 reached all 50 each
+  time, the command the base held was never older than 0.092 s (it brakes at 0.15 s), and Gazebo
+  kept real time. A teleop override stopped the robot 0.70 s after its first command, and Nav2
+  drove on 0.54 s after its last. The world keeps its 1 ms physics step: 2 and 5 ms broke the
+  odometry.
+
+Try it (after the quick start below):
+
+```bash
+ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
+ros2 run warehouse_ops navigate --to pick_2_03     # in a second terminal
+```
+
+The [Phase 3a report](docs/phase-reports/phase-03a-nav2-navigation.md) explains how it works and
+has nine hands-on exercises, among them a teleop override, a benchmark run and a silent default.
 
 ## Phase 2: the warehouse, its map and localization
 
@@ -70,8 +96,9 @@ has ten hands-on exercises, among them making a map of your own.
   explaining what was built, the concepts behind it, what went wrong and how it was fixed, with
   hands-on exercises. Start with
   [Phase 0: repository foundation](docs/phase-reports/phase-00-foundation.md), then
-  [Phase 1: the robot](docs/phase-reports/phase-01-robot-description.md) and
-  [Phase 2: the warehouse world, its map and localization](docs/phase-reports/phase-02-warehouse-world.md).
+  [Phase 1: the robot](docs/phase-reports/phase-01-robot-description.md),
+  [Phase 2: the warehouse world, its map and localization](docs/phase-reports/phase-02-warehouse-world.md)
+  and [Phase 3a: Nav2 navigation](docs/phase-reports/phase-03a-nav2-navigation.md).
 - [docs/decisions/](docs/decisions/): architecture decision records (ADRs).
 - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md): the phased project plan.
 - [docs/PERCEPTION.md](docs/PERCEPTION.md): the perception design (not built yet): ArUco
@@ -148,13 +175,13 @@ The repository root is the colcon workspace: packages live in `src/`, and colcon
 
 | Path | Contents |
 |---|---|
-| `src/warehouse_bringup/` | Top-level launch files (`sim.launch.py`, `localization:=none\|slam\|amcl`), RViz configurations, the teleop window |
-| `src/warehouse_description/` | The robot: `robot.yaml`, xacro model, ros2_control and controller configuration |
+| `src/warehouse_bringup/` | Top-level launch files (`sim.launch.py`, `localization:=none\|slam\|amcl`, `navigation:=true`), twist_mux's configuration, RViz configurations, the teleop window |
+| `src/warehouse_description/` | The robot: `robot.yaml`, xacro model, ros2_control and controller configuration; `safety_fields`, the derivation of the collision monitor's fields |
 | `src/warehouse_gazebo/` | Gazebo worlds (the warehouse world is generated by `warehouse_layout`), robot spawning, ros_gz bridge configuration |
 | `src/warehouse_layout/` | The warehouse in one `layout.yaml`: fit rules, preview, generators, and the map tools `rasterize` and `check_map` |
-| `src/warehouse_navigation/` | The odometry EKF, slam_toolbox mapping, AMCL localization and the warehouse map; Nav2 in Phase 3 |
+| `src/warehouse_navigation/` | The odometry EKF, slam_toolbox mapping, AMCL localization, the warehouse map, and Nav2 (parameters, behaviour trees, launch) |
 | `src/warehouse_ops/` | Operator tools: `navigate` sends the robot to named locations of the location registry, or to poses on the map, with Nav2 |
-| `src/warehouse_system_tests/` | Simulation test tools: `drive_route`, `evaluate_localization`, `map_timelapse`, `measure_load` |
+| `src/warehouse_system_tests/` | Simulation test tools: `drive_route`, `evaluate_localization`, `map_timelapse`, `measure_load`, the navigation benchmark (`goal_set`, `nav_benchmark`, `evaluate_navigation`) and `safety_scenarios` |
 | `docs/` | Project status, phase reports, project plan, perception design and research, architecture decision records |
 | `.devcontainer/` | Development container (default and headless configurations) |
 

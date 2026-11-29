@@ -824,10 +824,13 @@ Each story is told as symptom → cause → fix → lesson.
   0.33-0.89 s late; the controller ignored them as too old, and the robot started 0.97 s after the
   first command. drive_route already waited until its publisher counted a subscriber.
 - *Cause:* DDS matches the two ends of a connection separately. The publisher had matched the
-  controller's subscription, but the controller's end had not yet matched the new publisher; it
-  dropped the first samples, and reliable delivery sent them again later, by then older than
-  `cmd_vel_timeout` (0.15 s). The count was misleading too: a bag recorder subscribed to
-  `/robot1/cmd_vel` counts as a subscriber.
+  controller's subscription, but the controller's end had not yet matched the new publisher, and
+  the first samples reached it late, by then older than `cmd_vel_timeout` (0.15 s). The count was
+  misleading too: a bag recorder subscribed to `/robot1/cmd_vel` counts as a subscriber.
+  (Corrected in Phase 3a: this said that reliable delivery sent the dropped samples again. But
+  `diff_drive_controller` subscribes best effort, as `ros2 topic info -v` showed in
+  [Phase 3a](phase-03a-nav2-navigation.md#6-best-effort-where-reliable-was-expected), so DDS does
+  not resend to it. What held the four commands back is not known.)
 - *Fix:* drive_route now waits until ROS lists `diff_drive_controller`'s subscription and its
   publisher is matched with every subscription listed, and then until the publisher is 3 s old
   (`DISCOVERY_SETTLE`). In 6 of 6 fresh starts the first command then arrived at most 0.001 s
@@ -1713,7 +1716,8 @@ zones (so the masks line up with this phase's map by construction), a collision 
 robot revision C for what the lidar puck cannot see. AMCL moves into Nav2's container per robot
 (plan D20), and the map server gains its mask servers in the system scope. Its report will be
 `docs/phase-reports/phase-03-<name>.md`, and its features will appear in
-[PROJECT_STATUS.md](../PROJECT_STATUS.md).
+[PROJECT_STATUS.md](../PROJECT_STATUS.md). (Phase 3 came in two parts. The first, Nav2
+navigation, has its report: [Phase 3a](phase-03a-nav2-navigation.md).)
 
 Carried over from Phase 2, open:
 

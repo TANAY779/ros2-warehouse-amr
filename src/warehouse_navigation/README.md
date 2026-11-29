@@ -194,6 +194,13 @@ with the tuned values, two survey drives at 0.5 m/s, started 0.3 m and 8° off, 
 (P95 0.052 m and 0.057 m). The largest errors lie along the direction of travel, in long aisles
 and after the top-right corner, and recur at the same places from drive to drive.
 
+With Nav2 driving (Phase 3a's acceptance runs, 2026-11-29, three runs of all 50 goals of the
+frozen set, AMCL inside Nav2's container) the mean error over the goals was 0.028-0.029 m. The
+largest was 0.090 m and 0.0997 m in two runs; in the third, one pose of 2825 reached 0.104 m (at
+goal 38), over Phase 2's 0.10 m limit. The margin to that limit is thin. Phase 3a records it as
+information; Phase 3b judges AMCL, together with the zones and the safety fields
+([warehouse_system_tests README](../warehouse_system_tests/README.md#phase-3a-acceptance-runs)).
+
 ### The map, and how to make it again
 
 `maps/warehouse.{yaml,pgm}` is the map AMCL uses by default: 611 x 403 cells of 0.05 m, made by
@@ -231,7 +238,10 @@ the robot: give it a goal pose on the map, and it plans a path, follows it and s
 S2a of Phase 3 built this, and S2b added RViz's navigation view and the checks by hand
 ([below](#checking-nav2-by-hand)). S3a added a command line for named locations, and S5
 twist_mux, through which teleop overrides Nav2 in front of the collision monitor. Later stages
-add keep-out and speed zones (S6b) and the low corner lidars (S7).
+add keep-out and speed zones (S6b) and the low corner lidars (S7). Why it is built this way is
+recorded in [ADR-009](../../docs/decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md);
+the [Phase 3a report](../../docs/phase-reports/phase-03a-nav2-navigation.md) explains the concepts
+and has exercises.
 
 ### What runs
 
@@ -661,6 +671,10 @@ nothing; on the second launch the next H1, 5 s later, printed the 14 lines.
 
 ### Things that look wrong but are not
 
+- `diff_drive_controller` logs `Velocity command timed out. Braking.` once a second while the
+  robot stands without a goal: Nav2 sends no commands then, and the base's 0.15 s timeout fires.
+  `evaluate_navigation` counts these apart and judges only those while the robot is commanded to
+  move.
 - At start-up the costmaps log `Timed out waiting for transform from base_footprint to odom` (or
   `to map`) a few times, until the EKF and AMCL publish their transforms.
 - `docking_server` warns `Dock database filepath nor dock parameters set`: there are no docks

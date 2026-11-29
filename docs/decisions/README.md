@@ -14,3 +14,4 @@ for when to write one.
 | [006](ADR-006-workspace-root-repository.md) | The repository root is the colcon workspace | accepted |
 | [007](ADR-007-generate-the-warehouse-from-one-layout.md) | Generate the warehouse from one `layout.yaml` | accepted |
 | [008](ADR-008-develop-on-main-without-automated-tests.md) | Develop on main without automated tests | accepted |
+| [009](ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md) | Bring up Nav2 per robot and judge it by measured runs | accepted |

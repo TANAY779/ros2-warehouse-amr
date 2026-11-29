@@ -81,10 +81,11 @@ depth: discovery does not carry the history setting, so it prints `History (Dept
 
 **The first command only once the receiver listens.** DDS delivers messages only between a
 publisher and a subscription that discovery has matched, a fraction of a second after the
-publisher is created, and it matches the two ends separately. A command that reaches the
-controller before its end knows the publisher is dropped and sent again later, by then too old
-for `cmd_vel_timeout`: in one mapping run the first four commands were ignored that way and the
-robot started late. So the driver waits until ROS lists the receiver's subscription to its topic
+publisher is created, and it matches the two ends separately. In one mapping run the first four
+commands reached the controller 0.33-0.89 s late, while its end did not yet know the new
+publisher; by then they were too old for `cmd_vel_timeout`, the controller ignored them, and the
+robot started late. (The controller subscribes best effort, so DDS does not send it a lost
+command again; what held these four back is not known.) So the driver waits until ROS lists the receiver's subscription to its topic
 (`diff_drive_controller` on `/robot1/cmd_vel`, `twist_mux` on `/robot1/cmd_vel_teleop`, any
 subscription on another topic) and its publisher is matched with every subscription listed (a
 count above zero is not enough: a bag recorder that records the topic may be matched first). The
@@ -198,6 +199,14 @@ the EKF's drift.
 
 **Exit codes:** 0 every criterion passes; 1 one fails; 2 the bag cannot be read, has no
 `amcl_pose` or ground truth, or the plot cannot be written.
+
+**On a `nav_benchmark` bag** (AMCL during the goals, as information): `nav_benchmark` does not
+record `/robot1/imu`, so the two IMU lines say `no IMU samples while standing still`, fail, and the
+tool exits with 1. The AMCL numbers above them still hold. With `--odometry` the IMU part says "not
+evaluated" instead. Two AMCL lines can fail as well: a run shorter than 5 minutes fails the 5-minute
+line, and since convergence is the last moment the error reached 0.10 m, one pose over 0.10 m late
+in a run moves it there (run 2 of the
+[Phase 3a acceptance runs](#phase-3a-acceptance-runs): converged at 819 s).
 
 Start the recorder after the launch, as above: it then takes each publisher's QoS. A recorder
 that subscribes before it has discovered the publisher (started before the launch, or with
@@ -536,6 +545,15 @@ with `--out`, compare, and keep the committed set unless the owner decides other
 1-20, S8b 21-40, and the acceptance runs (3a-runs and S9) all 50. Goals 21-50 are first driven
 in 3a-runs, and no Phase 3b stage drives goals 41-50 before S9, so each part's acceptance includes
 goals that part was not tuned on.
+
+**The repeat rule** (plan P3-D30): no decision rests on one run, because one drive's largest AMCL
+error varies by about 37 mm between drives of the same configuration (Phase 2). A comparison of
+AMCL uses three drives of Phase 2's acceptance route per condition: each must converge within 2 m
+and stay under 0.10 m, and the 95th percentile of the three drives' errors, pooled, may be at most
+0.01 m above the baseline condition's. If the three drives' largest errors lie more than 0.03 m
+apart, two more drives are added. A comparison of goals uses the same goals of this set and allows
+at most one more failure than the baseline. Stage S4 decided the physics step this way
+([warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared)).
 
 **The report** lists each goal with its pose, its distance from the goal before, its clearance in
 the SLAM map and in the ideal map (the distance from the centre to the nearest occupied or unknown
@@ -924,10 +942,11 @@ and an RTF of at least 0.95 on average. Each run passed `6 of 6 navigation check
   the worst 10 s and to 0.843 over the worst 2 s, and the run still passed every check. The run
   itself cost 3.04-3.12 cores: Gazebo 1.02-1.06, `nav2_container` 1.04-1.10, twist_mux 0.07.
   MemAvailable stayed above 6.0 GiB.
-- **AMCL** (information; Phase 3a does not judge it): over the goals the mean error was
-  0.028-0.029 m and the 95th percentile 0.055-0.056 m. The largest was 0.090 m (run 1, goal 10),
-  0.104 m (run 2, goal 38) and 0.0997 m (run 3, goal 20): one pose of run 2's 2825 went over
-  Phase 2's 0.10 m limit. `evaluate_localization` puts AMCL's convergence after the last moment
+- **AMCL** (information; Phase 3a does not judge it, Phase 3b does, with the zones and the safety
+  fields): over the goals the mean error was 0.028-0.029 m and the 95th percentile
+  0.055-0.056 m. The largest was 0.090 m (run 1, goal 10), 0.104 m (run 2, goal 38) and 0.0997 m
+  (run 3, goal 20): one pose of run 2's 2825 went over Phase 2's 0.10 m limit, so that margin is
+  as thin as Phase 2 found it. `evaluate_localization` puts AMCL's convergence after the last moment
   the error reached 0.10 m, so for run 2 it reports convergence at 819 s and fails its two AMCL
   lines; runs 1 and 3 pass them. Its two IMU lines fail in every run because `nav_benchmark`
   does not record the IMU.

@@ -383,7 +383,7 @@ collision_monitor:
         points: "[[1.00, 0.55], [1.00, -0.55], [-0.37, -0.55], [-0.37, 0.55]]"
       # Every other command the base can carry out (it clamps to -0.3 … 1.2 m/s and ±2.0 rad/s),
       # for example teleop turning faster than 1.0 rad/s while driving. Sweep: front 1.183,
-      # rear -0.551, sides 0.871. In a 1.6 m pick aisle it stops the robot, by design.
+      # rear -0.551, sides 0.870. In a 1.6 m pick aisle it stops the robot, by design.
       catch_all:
         linear_min: -1.25
         linear_max: 1.25
