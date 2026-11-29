@@ -26,6 +26,15 @@ Gazebo Harmonic, one phase at a time, and each phase will end with a recorded de
 The full phased plan is in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md); design decisions are
 recorded in [docs/decisions/](docs/decisions/).
 
+## Phase 3a (in progress): Nav2 navigation
+
+![Nav2 drives the robot from its spawn to the pick location pick_4_07; on the way teleop takes priority through twist_mux for 2 s, the robot stops, and Nav2 drives on](docs/media/phase-03a-navigation.gif)
+
+Nav2 drives the robot from its spawn to the pick location `pick_4_07`: the orange line is its
+plan, and the trail is the robot's outline, darker where it drove faster. On the way, teleop
+takes priority through `twist_mux` for 2 s: the robot stops, then Nav2 drives on to the goal.
+A 30-second drive, shown in 26 seconds.
+
 ## Phase 2: the warehouse, its map and localization
 
 ![The map of the warehouse growing while the robot drives the scripted survey route](docs/media/phase-02-mapping.gif)
