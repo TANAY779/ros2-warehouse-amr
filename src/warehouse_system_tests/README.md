@@ -674,11 +674,13 @@ next to it when they are there. Times are the bag's receive times, which are sim
 **window** runs from the first status `EXECUTING` (or `ACCEPTED`) of its goal ID on the action's
 status topic to its first final status (`SUCCEEDED`, `ABORTED`, `CANCELED`); without the status
 topic, from `results.json`'s times. Without `results.json`, the goals and results come from the
-status topic alone, and the goal indices, poses and error codes are unknown.
+status topic alone, and the goal indices, poses and error codes are unknown. A goal the status
+topic saw start that `results.json` lacks (the one that ran when `nav_benchmark` ended by an error
+or a second Ctrl-C) is added from the bag, with the result the bag shows, as information.
 
 | Metric | How it is measured | Limit (Phase 3a) |
 |---|---|---|
-| Goals | Results per goal; `TIMEOUT` and `INTERRUPTED` count as not succeeded | `[PASS]` if at least 96 % of the goals sent succeed (the acceptance: 48 of 50) |
+| Goals | Results per goal from `results.json`; `TIMEOUT` and `INTERRUPTED` count as not succeeded, and so does a goal requested without an entry (never sent, or running when the run ended). A goal only the bag's status topic shows is listed but not counted | `[PASS]` if at least 96 % of the goals requested (`results.json`'s `requested`) succeed, in a run that completed (its `status`); the acceptance: 48 of 50. Without `results.json`: 96 % of the goals the bag saw start |
 | Held command age (plan P3-D33) | For consecutive messages i and i+1 on `cmd_vel`: the receive time of i+1 minus the stamp of i, judged while message i is not zero. It is how old the newest command is just before the next one replaces it: the base brakes when that age passes `cmd_vel_timeout`, 0.15 s | `[PASS]` if under 0.12 s for 99.9 % and never over 0.15 s |
 | Base timeouts | `diff_drive_controller`'s `Velocity command timed out. Braking.` while the newest command on `cmd_vel` is not zero. The base also logs it once a second while it stands without commands: those are counted apart, not judged | `[PASS]` if none |
 | Real-time factor | `measure_load`'s mean | `[PASS]` if at least 0.95 |
@@ -697,7 +699,8 @@ its last 10 s, all of which then carry the recorder's start as their receive tim
 counted per goal window, so those old lines fall outside every goal; the report lists what fell
 outside the goals separately.
 
-**Reading the per-goal table.** One line per goal sent: the goal's index in the set, its result
+**Reading the per-goal table.** One line per goal sent: the goal's index in the set (`#N`, its
+place in the run, for a goal that is not in `results.json`), its result
 and Nav2's error code (`105 FAILED_TO_MAKE_PROGRESS` is the progress checker: the robot moved less
 than 0.5 m in 10 s), the time in sim time, the ground-truth path length next to the straight
 distance (their ratio shows detours), Nav2's recoveries, the end error by ground truth (position
@@ -737,7 +740,8 @@ time; on the right, over sim time, the commanded speed into and out of the monit
 and the holds shaded, and the held command age with its two limits.
 
 **Exit codes:** 0 every check passes; 1 one fails; 2 the bag cannot be read or has no ground truth
-or `cmd_vel`, `results.json` cannot be read, or the plot cannot be written.
+or `cmd_vel`, `results.json` cannot be read or has no `requested` count, or the plot cannot be
+written.
 
 ### Measured: the baseline of goals 1-10
 

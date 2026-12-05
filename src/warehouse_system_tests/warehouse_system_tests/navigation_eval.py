@@ -29,8 +29,11 @@ which it arrived, the clock diff_drive_controller judges command age by.
    navigate_to_pose action's status topic to its first final status (SUCCEEDED, ABORTED,
    CANCELED); without that topic, from results.json's times. results.json adds the goal's index
    in the goal set, its pose, Nav2's error code, the recoveries (Nav2's own count, from the
-   feedback), the straight distance and the timeout. Per goal: time, the ground-truth path
-   length, and the end error: ground truth at the window's end against the goal pose.
+   feedback), the straight distance and the timeout. A goal the status topic saw start that
+   results.json lacks (the one that ran when nav_benchmark ended by an error or a second Ctrl-C)
+   is added from the bag with the result the bag shows, as information: the goals check counts
+   results.json's entries. Per goal: time, the ground-truth path length, and the end error:
+   ground truth at the window's end against the goal pose.
 2. **Held command age** (plan P3-D33): for consecutive messages i and i+1 on cmd_vel, the
    receive time of i+1 minus the stamp of i, judged while message i is not zero. That is how
    old the newest command is just before the next one replaces it, as the base sees it: it
@@ -67,13 +70,15 @@ which it arrived, the clock diff_drive_controller judges command age by.
 7. **Load**, from measure_load's samples: the real-time factor and the cores per group.
 
 Then a [PASS] or [FAIL] line per limit of the Phase 3a acceptance (plan section 1, 3a-runs): at
-least 96 % of the goals succeed (48 of 50); held command age under 0.12 s for 99.9 % and never
-over 0.15 s; no base timeout while the held command is not zero; RTF mean at least 0.95; and
-the run rules (no suspend, MemAvailable above 1.5 GiB, Gazebo statistics). Everything else is
-information.
+least 96 % of the goals requested succeed (48 of 50), in a run that completed (results.json's
+``requested`` and ``status``; a goal requested without an entry in results.json counts as not
+succeeded, and without results.json the goals the bag saw start are counted); held command age
+under 0.12 s for 99.9 % and never over 0.15 s; no base timeout while the held command is not
+zero; RTF mean at least 0.95; and the run rules (no suspend, MemAvailable above 1.5 GiB, Gazebo
+statistics). Everything else is information.
 
 Exit codes: 0 every criterion passes; 1 one fails; 2 the bag cannot be read, lacks ground truth
-or cmd_vel, results.json is malformed, or the plot cannot be written.
+or cmd_vel, results.json is malformed (or has no goal count), or the plot cannot be written.
 """
 
 import argparse
@@ -101,7 +106,7 @@ from warehouse_system_tests import ros_helpers as rh
 from warehouse_system_tests import zones
 
 # The Phase 3a acceptance (plan section 1 and stage 3a-runs).
-SUCCESS_SHARE = 48 / 50          # at least 48 of 50 goals: 96 % of the goals sent
+SUCCESS_SHARE = 48 / 50          # at least 48 of 50 goals: 96 % of the goals requested
 AGE_P999_LIMIT = 0.12            # s: held command age under this for 99.9 %
 AGE_MAX_LIMIT = 0.15             # s: and never over this (diff_drive_controller's timeout)
 MIN_RTF = 0.95                   # mean real-time factor
@@ -329,6 +334,24 @@ def run_folder(path):
     return path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
 
 
+def requested_goals(results):
+    """
+    Return how many goals results.json says the run was asked for (None without results.json).
+
+    Raise BagError if results.json is not an object or has no such count: nav_benchmark always
+    writes one, so the file is not nav_benchmark's.
+    """
+    if results is None:
+        return None
+    if not isinstance(results, dict):
+        raise BagError('results.json: not a JSON object (is it nav_benchmark\'s?)')
+    requested = results.get('requested')
+    if isinstance(requested, bool) or not isinstance(requested, int) or requested < 1:
+        raise BagError(f'results.json: "requested" is {requested!r}, not a number of goals '
+                       '(is it nav_benchmark\'s?)')
+    return requested
+
+
 # ----------------------------------------------------------------------------- goals
 
 
@@ -347,6 +370,7 @@ class GoalRun:
     straight: object = None
     timeout: object = None
     window_from: str = 'action status'
+    unlisted: bool = False       # in the bag's action status but not in results.json
     path_length: float = 0.0
     end_error: object = None     # (metres, radians) from ground truth, or None
     hold_total: float = 0.0
@@ -371,34 +395,40 @@ def goal_runs(recording, results):
     Return the goals of the run, in order, as GoalRun (empty if nothing says what they were).
 
     results.json gives the list; the action status in the bag gives each window (results.json's
-    own times without it). Without results.json, every goal the status topic saw start is one.
+    own times without it). A goal the status topic saw start that results.json lacks is added
+    from the bag, with the result the bag shows, as unlisted (the goals check does not count
+    it): the goal that ran when nav_benchmark ended by an error or a second Ctrl-C, before it
+    could write that goal's entry. Without results.json, every goal the status topic saw start
+    is one.
     """
     status = recording.status
-    runs = []
-    if results is not None:
-        for number, entry in enumerate(results.get('goals', []), 1):
-            seen = status.get(entry.get('goal_id') or '', {})
-            if seen.get('start') is not None and seen.get('end') is not None:
-                start, end, source = seen['start'], seen['end'], 'action status'
-            else:
-                start, end, source = entry['sim_start'], entry['sim_end'], 'results.json'
-            code = int(entry.get('error_code') or 0)
-            error = f'{code} {entry.get("error_name", "")}'.strip() if code else '-'
-            runs.append(GoalRun(
-                number=number, index=entry['index'],
-                target=(entry['x'], entry['y'], entry['yaw']), start=float(start),
-                end=float(end), result=entry['result'], error=error,
-                recoveries=entry.get('recoveries'), straight=entry.get('straight_distance_m'),
-                timeout=entry.get('timeout_s'), window_from=source))
-        return runs
+    runs, listed = [], set()
+    for entry in (results or {}).get('goals', []):
+        listed.add(entry.get('goal_id') or '')
+        seen = status.get(entry.get('goal_id') or '', {})
+        if seen.get('start') is not None and seen.get('end') is not None:
+            start, end, source = seen['start'], seen['end'], 'action status'
+        else:
+            start, end, source = entry['sim_start'], entry['sim_end'], 'results.json'
+        code = int(entry.get('error_code') or 0)
+        error = f'{code} {entry.get("error_name", "")}'.strip() if code else '-'
+        runs.append(GoalRun(
+            number=0, index=entry['index'],
+            target=(entry['x'], entry['y'], entry['yaw']), start=float(start),
+            end=float(end), result=entry['result'], error=error,
+            recoveries=entry.get('recoveries'), straight=entry.get('straight_distance_m'),
+            timeout=entry.get('timeout_s'), window_from=source))
     started = sorted((entry['start'], goal_id) for goal_id, entry in status.items()
-                     if entry['start'] is not None)
-    for number, (start, goal_id) in enumerate(started, 1):
+                     if entry['start'] is not None and goal_id not in listed)
+    for start, goal_id in started:
         entry = status[goal_id]
         end = entry['end'] if entry['end'] is not None else float(recording.truth.t[-1])
         result = STATUS_FINAL.get(entry['status'], 'NO RESULT IN THE BAG')
-        runs.append(GoalRun(number=number, index=None, target=None, start=start, end=end,
-                            result=result))
+        runs.append(GoalRun(number=0, index=None, target=None, start=start, end=end,
+                            result=result, unlisted=results is not None))
+    runs.sort(key=lambda run: run.start)          # stable: results.json keeps its order
+    for number, run in enumerate(runs, 1):
+        run.number = number
     return runs
 
 
@@ -693,6 +723,7 @@ class Evaluation:
 
     recording: Recording
     results: object              # results.json's content, or None
+    requested: object            # the goals the run was asked for (results.json), or None
     runs: list
     ages: tuple                  # (times, ages) of the held command age
     delay_input: str
@@ -710,6 +741,7 @@ def evaluate(path, namespace='robot1'):
     recording = read_recording(bag_path(path), namespace)
     folder = run_folder(path)
     results = read_json(os.path.join(folder, 'results.json'))
+    requested = requested_goals(results)
     runs = goal_runs(recording, results)
     measure_goals(recording, runs)
     holds = find_holds(recording, runs)
@@ -718,7 +750,7 @@ def evaluate(path, namespace='robot1'):
     layout = model.load(robot=robot)
     delay_input, delays = monitor_delays(recording)
     return Evaluation(
-        recording=recording, results=results, runs=runs,
+        recording=recording, results=results, requested=requested, runs=runs,
         ages=held_ages(recording.commands['cmd_vel']), delay_input=delay_input,
         delays=delays, holds=holds, outside_events=outside,
         zones=zone_metrics(recording, runs, layout, robot), load=load_numbers(folder),
@@ -730,25 +762,59 @@ def _criterion(rule, title, passed, summary, advice):
     return RuleResult(rule, title, () if passed else (advice,), summary)
 
 
+def goals_criterion(evaluation):
+    """
+    Return the RuleResult of the goals: at least SUCCESS_SHARE of those requested succeed.
+
+    With results.json, the goals it lists count against its ``requested``: a goal requested
+    without an entry (never sent, or running when the run ended) counts as not succeeded, a goal
+    only the bag's action status shows does not count, and a run whose ``status`` is not
+    'completed' fails. Without results.json neither the goals requested nor the end of the run is
+    known, and the goals the bag saw start are counted.
+    """
+    title = (f'goals succeed: at least {100 * SUCCESS_SHARE:.0f} % of those requested, in a run '
+             'that completed (Phase 3a: 48 of 50)')
+    counted = [run for run in evaluation.runs if not run.unlisted]
+    succeeded = sum(run.result == 'SUCCEEDED' for run in counted)
+    failed = ', '.join(f'{run.label} {run.result}' for run in counted
+                       if run.result != 'SUCCEEDED')
+    if evaluation.results is None:
+        if not counted:
+            return _criterion('goals', title, False, 'no goals in the bag and no results.json',
+                              'run nav_benchmark, which records the goals')
+        needed = math.ceil(SUCCESS_SHARE * len(counted) - 1e-9)
+        return _criterion(
+            'goals', title, succeeded >= needed,
+            f'{succeeded} of the {len(counted)} goals the bag saw start '
+            f'({100 * succeeded / len(counted):.0f} %; {needed} needed): without results.json '
+            'the goals requested and the end of the run are unknown',
+            f'not succeeded: {failed}: see the per-goal table and the holds')
+    requested = max(evaluation.requested, len(counted))
+    needed = math.ceil(SUCCESS_SHARE * requested - 1e-9)
+    status = evaluation.results.get('status')
+    completed = status == 'completed'
+    summary = (f'{succeeded} of {requested} requested ({100 * succeeded / requested:.0f} %; '
+               f'{needed} needed)')
+    if not completed:
+        summary += f'; the run did not complete (status {status})'
+    if completed and succeeded >= needed:
+        return RuleResult('goals', title, (), summary)
+    violations = []
+    if not completed:
+        violations.append('only a run that completed counts: run the goals again')
+    if failed:
+        violations.append(f'not succeeded: {failed}: see the per-goal table and the holds')
+    if requested > len(counted):
+        violations.append('no entry in results.json, so not succeeded: '
+                          f'{requested - len(counted)} of the {requested} goals requested '
+                          '(never sent, or running when the run ended)')
+    return RuleResult('goals', title, tuple(violations), summary)
+
+
 def criteria(evaluation):
     """Return one RuleResult per limit of the Phase 3a acceptance (module docstring)."""
     runs = evaluation.runs
-    results = []
-    sent = len(runs)
-    needed = math.ceil(SUCCESS_SHARE * sent - 1e-9)
-    succeeded = sum(run.result == 'SUCCEEDED' for run in runs)
-    title = (f'goals succeed: at least {100 * SUCCESS_SHARE:.0f} % of those sent '
-             '(Phase 3a: 48 of 50)')
-    if not sent:
-        results.append(_criterion('goals', title, False, 'no goals in the bag or results.json',
-                                  'run nav_benchmark, which records the goals'))
-    else:
-        failed = ', '.join(f'{run.label} {run.result}' for run in runs
-                           if run.result != 'SUCCEEDED')
-        results.append(_criterion(
-            'goals', title, succeeded >= needed,
-            f'{succeeded} of {sent} ({100 * succeeded / sent:.0f} %; {needed} needed)',
-            f'not succeeded: {failed}: see the per-goal table and the holds'))
+    results = [goals_criterion(evaluation)]
 
     _, ages = evaluation.ages
     if len(ages) == 0:
@@ -858,7 +924,8 @@ def _source_lines(evaluation):
 def _goal_lines(evaluation):
     runs = evaluation.runs
     if not runs:
-        return ['Goals: none (no results.json and no navigate_to_pose status in the bag)']
+        listed = 'results.json lists none' if evaluation.results is not None else 'no results.json'
+        return [f'Goals: none ({listed}, and no navigate_to_pose status in the bag)']
     lines = ['', 'Goals (time from the action status in the bag; path and end error from '
                  'ground truth; hold = time the collision monitor held a moving command):',
              '  goal  result      error                        time [s]  path [m]  straight '
@@ -882,6 +949,16 @@ def _goal_lines(evaluation):
                  f'{sum(run.hold_total for run in runs):.1f} s '
                  f'({100 * sum(run.hold_total for run in runs) / max(total_time, 1e-9):.0f} % of '
                  'the goal time)')
+    unlisted = sum(run.unlisted for run in runs)
+    if unlisted:
+        lines.append('  only in the action status in the bag, not in results.json (shown as #N, '
+                     f'the place in the run): {unlisted}; the goals check does not count them. '
+                     'Such a goal ran when the run ended, or another program sent it')
+    requested = evaluation.requested
+    missing = 0 if requested is None else requested - (len(runs) - unlisted)
+    if missing > 0:
+        lines.append(f'  requested, but without an entry in results.json: {missing} of '
+                     f'{requested} (never sent, or running when the run ended)')
     if succeeded:
         errors = [run.end_error[0] for run in succeeded if run.end_error is not None]
         if errors:
