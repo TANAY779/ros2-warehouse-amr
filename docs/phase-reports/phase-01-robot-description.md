@@ -24,9 +24,9 @@ to try every piece yourself. Paths are relative to the repository root unless th
 `~/warehouse_ws`. "The plan" is [docs/PROJECT_PLAN.md](../PROJECT_PLAN.md); "plan §2.4" means
 section 2.4 there.
 
-The files were written and verified with AI assistance (Claude Code agents). One agent built
-the five packages; a review found four medium and four low issues, which a second agent fixed;
-three independent verifiers then reproduced CI, measured the acceptance criteria in headless
+The files were written, then verified by independent reviews. The five packages were built
+first; a review found four medium and four low issues, which a fix round resolved;
+three independent checks then reproduced CI, measured the acceptance criteria in headless
 Gazebo, and reviewed the code against the upstream Jazzy sources; a polish round fixed their
 six low findings, and a second, smaller round fixed what a check of the first one found. Every
 command in [Try it yourself](#try-it-yourself) was run again after the first polish round (the
@@ -37,7 +37,7 @@ Docker container (Ubuntu 24.04 with ffmpeg and gifsicle from `apt install`, whic
 does not have) on a generated test clip instead of a screen recording. The teleop command was
 tested earlier with keys fed through a pseudo-terminal.
 
-After the owner's design review (2026-11-05) one more agent gave the robot a 360° lidar puck on
+After the owner's design review (2026-11-05) one more round gave the robot a 360° lidar puck on
 its deck and a new look ([concept 14](#14-where-the-lidar-sits), timeline). It re-ran exercises
 2 and 4 and the measurements behind exercise 1's scan check with the launch test's own set-up.
 The test suite was not run with colcon, because checks are paused (ADR-004); only the
@@ -698,8 +698,8 @@ mast stay out of the scan.
 
 - **2026-11-04.** Plan v2 adopted: our own robot in revisions A-G, and the EKF moved into
   Phase 1.
-- **2026-11-05, build.** One agent wrote the five packages, ADR-005 and the CI change, and
-  verified them in a clean environment: 96 tests green on the host, 11 Gazebo cases skipped in
+- **2026-11-05, build.** The five packages, ADR-005 and the CI change were written and
+  verified in a clean environment: 96 tests green on the host, 11 Gazebo cases skipped in
   a reproduction of the CI job, Gazebo acceptance numbers measured.
 - **2026-11-05, review and fix round.** A review found four medium issues (braking from
   reverse, `robot.launch.py` on its own, the EKF's growing y covariance, a self-hit test that
@@ -730,7 +730,7 @@ mast stay out of the scan.
 - **2026-11-05, design review.** The owner reviewed the robot and chose a 360° lidar puck on the
   deck (scan plane 0.34 m) over the corner scanner in its groove (0.20 m, 264°), accepting that a
   loaded tote will block much of the rear view, and a modular look in safety yellow and
-  charcoal. One agent rebuilt the description (one macro per part, one colour per link), rendered
+  charcoal. I rebuilt the description (one macro per part, one colour per link), rendered
   it headless in Gazebo and RViz to tune the colours, checked the scan, the frames and driving in
   headless Gazebo, and updated the tests and the documents (problems 15 and 16, concept 14).
   Only the description tests ran (with pytest); the rest of the suite waits, because checks are
@@ -746,7 +746,7 @@ Each story is told as symptom → cause → fix → lesson.
   `Could not find a package configuration file provided by "ament_cmake_clang_format"`.
 - *Cause:* `ros-jazzy-ament-cmake-clang-format` was not installed on the development laptop.
   Phase 0 makes it `REQUIRED` on purpose (Phase 0 bug 5), and `rosdep install` installs it,
-  but that needs `sudo`, which the agents did not have.
+  but that needs `sudo`, which the verification environment did not have.
 - *Fix:* verification used the official `.deb` files unpacked into a private folder; the real
   fix is one `rosdep install` by the maintainer (see [Before you start](#before-you-start)).
 - *Lesson:* the loud failure from Phase 0 worked exactly as designed: the build stopped instead

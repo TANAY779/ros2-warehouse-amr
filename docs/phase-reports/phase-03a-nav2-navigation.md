@@ -1,11 +1,11 @@
 # Phase 3a report: Nav2 navigation
 
 - **Milestone:** M1 Core AMR (Phases 1-6; Phase 3a is the first of the two parts of Phase 3)
-- **Dates:** 2026-11-12 (plan) to 2026-11-29
+- **Dates:** 2026-11-12 (plan) to 2026-12-06 (review and tag)
 - **Branch / tag:** committed straight to `main`, one commit per checked stage
   ([ADR-008](../decisions/ADR-008-develop-on-main-without-automated-tests.md)), from d70bd1a to
-  49a3e4f, then this report's commit; tag `phase-3a` not yet created (as of 2026-11-29: it
-  follows the review of stage 3a-close)
+  49a3e4f, then this report's commit and the review's fixes (stage 3a-close, 2026-12-06); tag
+  `phase-3a` on the commit that closed the review
 - **Result:** Nav2 drives the robot to goal poses and to named locations of the warehouse, with
   one Nav2 per robot in one process. In the acceptance runs it reached all 50 goals of a frozen
   goal set, three runs in a row; the command the base held was never older than 0.092 s (the
@@ -415,14 +415,24 @@ old stamp twice, and the held age creeps towards the timeout: the robot brakes a
 
 **How it works here.**
 
-- **Fresh stamps:** `stamp_smoothed_velocity_with_smoothing_time: true`. The smoother stamps
-  each output with the time it was smoothed for.
+- **Fresh stamps while the controller sends:** `stamp_smoothed_velocity_with_smoothing_time:
+  true`. The smoother stamps each output with its input's stamp plus the time since that input,
+  which is the time it sends it.
 - **Everything at 20 Hz:** the controller, the smoother, and the behavior server's recoveries
   (its default, 10 Hz, alone puts the held age at the 0.15 s timeout).
 - **Limits** below the base's hard limits: 1.0 m/s and 1.0 rad/s; +0.5 and -1.0 m/s²; 2.5 rad/s².
   The lowest speed is 0: Nav2 never reverses.
 - **`velocity_timeout: 0.2`**: if the controller stops sending, the smoother keeps its last
-  command for 0.2 s, then ramps it to zero (Nav2's default is 1.0 s).
+  command for 0.2 s (Nav2's default is 1.0 s), then ramps it to zero at 1.0 m/s², for up to
+  1 s. After a cancelled goal that command is a zero, so the ramp starts at once. The ramp's
+  stamps are not all fresh: from the second step after the 0.2 s on, Nav2 1.3.13 stamps each
+  command with the previous step's time plus the whole time since the controller's last command,
+  up to about 1 s ahead of the clock, and the base accepts a stamp from the future. The collision
+  monitor still checks every command of the ramp. But during the ramp the base's timeout is no
+  backstop: if twist_mux or the monitor stopped forwarding then (a bond reset, the container
+  exiting), the base would keep the last ramp command, a falling speed, for up to about 1.25 s
+  instead of 0.15 s, about 0.3 m further at worst. Worked out from Nav2's source, not measured.
+  The setting stays: without it the stop-start driving comes back.
 - **Open loop.** The smoother ramps from its own last output (`feedback: OPEN_LOOP`), not from
   the measured speed. When something else holds the robot still, the smoother's command does not
   drop. That matters in [problem 1](#1-the-collision-monitor-held-the-robot-at-aisle-mouths).
@@ -578,9 +588,10 @@ others.
   `tf_static`), in sim time, without `/clock` (1000 messages a second) and without scans, and runs
   `measure_load` alongside. A run without scans grows the bag by about 9 MB a minute.
 - **`evaluate_navigation`** cuts the bag into goal windows by the action's status messages, which
-  the bag records, and judges six checks: goals reached (at least 96 %, that is 48 of 50), held
-  command age (99.9 % under 0.12 s, never over 0.15 s), no base timeout while moving, RTF at
-  least 0.95, and the run rules. It also measures each **hold**: time in which the collision
+  the bag records, and judges six checks: goals reached (at least 96 % of those requested, that
+  is 48 of 50, in a run that completed: a goal never sent counts as failed), held command age
+  (99.9 % under 0.12 s, never over 0.15 s), no base timeout while moving, RTF at least 0.95, and
+  the run rules. It also measures each **hold**: time in which the collision
   monitor stopped a moving command, with where the robot stood and which band the command
   selected.
 - **The repeat rule.** One drive's largest AMCL error varies by about 37 mm between drives of the
@@ -1463,7 +1474,7 @@ command ages, the events of the log, the zones as information, the load, and six
   held command age on /robot1/cmd_vel (receive of the next minus stamp, while not zero): 1906 commands, median 0.070 s, p99 0.081 s, p99.9 0.081 s, max 0.081 s, 0 over 0.15 s
   monitor delay, receive on cmd_vel minus receive on its input for the same stamp: 1910 messages, median 20 ms, p99 31 ms, max 31 ms
 ...
-[PASS] goals succeed: at least 96 % of those sent (Phase 3a: 48 of 50): 3 of 3 (100 %; 3 needed)
+[PASS] goals succeed: at least 96 % of those requested, in a run that completed (Phase 3a: 48 of 50): 3 of 3 requested (100 %; 3 needed)
 [PASS] held command age under 0.12 s for 99.9 % of the moving commands: p99.9 0.081 s over 1906 commands
 [PASS] held command age never over 0.15 s (cmd_vel_timeout) while the command is not zero: max 0.081 s, 0 over 0.15 s
 [PASS] no 'Velocity command timed out' while the held command is not zero: 0 while moving (18 more while standing, not counted)

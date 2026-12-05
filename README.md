@@ -8,11 +8,11 @@ A simulated warehouse in which autonomous mobile robots (AMRs) will fulfil order
 themselves, scan inventory and work as a fleet. It is being built with ROS 2 Jazzy, Nav2 and
 Gazebo Harmonic, one phase at a time, and each phase will end with a recorded demo.
 
-> **Status:** Phases 1 and 2 are done, and Phase 3a, Nav2 navigation, has met its acceptance. Our
+> **Status:** Phases 1, 2 and 3a (Nav2 navigation) are done. Our
 > own robot drives itself with Nav2 to goal poses and named locations in a warehouse generated
 > from one layout file, localized by AMCL on a map it made with slam_toolbox. Teleop overrides
-> Nav2 through `twist_mux`, checked by the same safety fields. Next are Phase 3a's review and tag,
-> then Phase 3b: keep-out and speed zones, the safety fields judged in Gazebo, and two low corner
+> Nav2 through `twist_mux`, checked by the same safety fields. Next is
+> Phase 3b: keep-out and speed zones, the safety fields judged in Gazebo, and two low corner
 > lidars (robot revision C). Phase 1's demo GIF is still to be recorded.
 
 ## Roadmap

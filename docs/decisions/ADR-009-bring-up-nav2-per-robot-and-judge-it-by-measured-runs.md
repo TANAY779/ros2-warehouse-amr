@@ -77,8 +77,9 @@ judged by recorded, repeatable runs.**
   0.3 m/s at most (the manual mode). Only the docking server (Phase 5) will publish on
   `cmd_vel` directly, past the monitor (plan D21).
 - **Command age** (P3-D15, P3-D16, P3-D33). Every sender sends at 20 Hz, the behavior server
-  included. The velocity smoother stamps each output with the time it was smoothed for and stops
-  0.2 s after the controller does. The five servers that send or take commands use
+  included. The velocity smoother stamps each output with its input's stamp plus the time since
+  that input, and starts a ramp to zero 0.2 s after the controller stops (the stamps of that
+  ramp: under Consequences). The five servers that send or take commands use
   `TwistStamped`. The age that counts is the held command age, receive(i+1) − stamp(i): how old
   the newest command is just before the next one replaces it. `docking_server` and
   `route_server` get minimal sections, so that both configure and `route_server` publishes no
@@ -144,6 +145,16 @@ judged by recorded, repeatable runs.**
   - Teleop does nothing while the collision monitor is inactive: during Nav2's start-up and after
     a bond reset. The bypass `--ros-args -r cmd_vel_teleop:=cmd_vel` drives the base directly and
     is unprotected.
+  - The base's 0.15 s timeout is no backstop for most of the velocity smoother's ramp to zero
+    after the controller stops (a cancelled goal, a stalled controller; about 1 s from
+    1.0 m/s). From the second step after `velocity_timeout` (0.2 s) on, Nav2 1.3.13 stamps each
+    command with the previous step's time plus the whole time since the controller's last
+    command, up to about 1 s ahead of the clock, and the base accepts a stamp from the future.
+    The collision monitor still checks every command of the ramp. But if twist_mux or the
+    monitor stopped forwarding during it (a bond reset, the container exiting), the base would
+    keep the last ramp command, a falling speed, for up to about 1.25 s instead of 0.15 s.
+    Worked out from Nav2's source, not measured; the smoother's default stamps would bring the
+    stop-start driving back.
   - Bonds run on the wall clock: a stall of more than 4 s (a suspend, a network switch) makes the
     lifecycle manager reset every Nav2 server, and the goal in progress fails.
   - The container does not finish its own shutdown cleanly: it crashes on the way out (exit code

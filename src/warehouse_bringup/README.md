@@ -323,7 +323,11 @@ navigation:=true    cmd_vel_teleop ───┐
   that Nav2 never slips in between two teleop commands (20 Hz), nor among the three zero
   commands the window sends when you let go.
 - **twist_mux sends nothing while both inputs are silent.** When nobody sends, the base's own
-  0.15 s `cmd_vel_timeout` brakes the robot, as before.
+  0.15 s `cmd_vel_timeout` brakes the robot, as before, counted from the last command's stamp.
+  One exception: the commands of Nav2's velocity smoother while it ramps to zero carry stamps up
+  to about 1 s ahead of the clock, so if that ramp is cut off, the base keeps its last command
+  for up to about 1.25 s
+  ([warehouse_navigation](../warehouse_navigation/README.md#from-a-goal-to-the-wheels)).
 - **Cancel a goal before you drive by hand for longer than a few seconds.** While teleop holds
   the robot, Nav2's controller keeps trying, and its progress checker fails the goal once the
   robot has not come 0.5 m closer in 10 s. That is expected. A short override, such as stopping

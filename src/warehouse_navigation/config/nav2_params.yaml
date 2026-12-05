@@ -267,11 +267,18 @@ velocity_smoother:
     max_decel: [-1.0, 0.0, -2.5]     # default [-2.5, 0.0, -3.2]
     odom_topic: odom                 # default, relative; read only in closed loop
     # s (default 1.0). When the controller stops sending, the smoother keeps its last command
-    # this long, then ramps it to zero with fresh stamps (plan §3.1).
+    # this long, then ramps it to zero at max_decel, for up to 1 s from 1.0 m/s. The collision
+    # monitor checks every command of the ramp, but their stamps run ahead of the clock (below).
     velocity_timeout: 0.2
     # Default false: the smoother repeats the stamp of its last input at 20 Hz, so the command
     # the base holds ages towards its 0.15 s timeout and the robot brakes and drives on (stop-start
-    # driving, Nav2 issue 5857). true stamps each output with the time it was smoothed for.
+    # driving, Nav2 issue 5857). true stamps each output with its input's stamp plus the time
+    # since that input. During the ramp after velocity_timeout, 1.3.13 stamps each output, from
+    # the second on, with the previous step's time plus the whole time since the last input: up
+    # to about 1 s ahead of the clock, and the base accepts a stamp from the future. So during the
+    # ramp the base's timeout is no backstop: if twist_mux or the monitor stopped forwarding then,
+    # the base would keep the last ramp command for up to about 1.25 s, not 0.15 s (plan §3.1).
+    # Kept: false brings the stop-start driving back, and no 1.3.13 parameter avoids both.
     stamp_smoothed_velocity_with_smoothing_time: true
 
 # Runs the recoveries the trees call: a turn in place and a wait.

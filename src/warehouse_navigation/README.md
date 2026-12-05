@@ -294,11 +294,22 @@ straight to `cmd_vel`.
   `Twist` unless `enable_stamped_cmd_vel` is true, so the five servers that publish or subscribe
   commands set it (controller, velocity smoother, collision monitor, docking and behavior server).
 - The base brakes when its newest command is 0.15 s old (`cmd_vel_timeout`). So every publisher
-  in the chain sends at 20 Hz, and the velocity smoother stamps each output with the time it was
-  smoothed for (`stamp_smoothed_velocity_with_smoothing_time`). By default it repeats its last
-  input's stamp, and the command the base holds then ages towards the timeout: the robot brakes
-  and drives on (Nav2 issue 5857). On the goal [below](#see-it) the command the base held was at
-  most 0.071 s old while the robot drove.
+  in the chain sends at 20 Hz, and the velocity smoother stamps each output with its input's
+  stamp plus the time since that input (`stamp_smoothed_velocity_with_smoothing_time`), which is
+  the time it sends it. By default it repeats its last input's stamp, and the command the base
+  holds then ages towards the timeout: the robot brakes and drives on (Nav2 issue 5857). On the
+  goal [below](#see-it) the command the base held was at most 0.071 s old while the robot drove.
+- When the controller stops sending, the smoother keeps its last command for 0.2 s
+  (`velocity_timeout`; after a cancelled goal that command is a zero, so it ramps down at once),
+  then ramps it to zero at 1.0 m/s²: about 1 s from 1.0 m/s. The collision monitor checks every
+  command of that ramp, but their stamps run ahead of the clock: from the second step after the
+  0.2 s on, Nav2 1.3.13 stamps each with the previous step's time plus the whole time since the
+  controller's last command, up to about 1 s ahead, and the base accepts a stamp from the future.
+  So during the ramp the base's timeout is no backstop: if twist_mux or the collision monitor
+  stopped forwarding then (a bond reset, the container exiting), the base would keep the last
+  ramp command, a falling speed, for up to about 1.25 s instead of 0.15 s. Worked out from Nav2's
+  source, not measured. The setting stays: without it the stop-start driving comes back, and no
+  1.3.13 parameter avoids both.
 - Nav2 never drives backwards: the smoother's lowest speed is 0, Regulated Pure Pursuit may not
   reverse, and the trees have no recovery that backs up.
 

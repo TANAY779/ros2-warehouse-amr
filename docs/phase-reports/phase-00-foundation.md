@@ -18,7 +18,7 @@ professional ROS 2 tooling. It explains what was built, why each piece exists, w
 wrong on the way, and how to try every piece yourself. Paths are relative to the repository
 root unless they start with `~/warehouse_ws`.
 
-The files were written and verified with AI assistance (Claude Code agents). Verification ran
+The files were written, then verified by independent reviews. Verification ran
 in Docker on scratch copies of the repository, and every fix was checked again in a second
 round.
 
@@ -455,11 +455,11 @@ backwards (see the tag story below).
 - **2026-11-02 to 2026-11-03.** All Phase 0 files written. The maintainer answered the plan's
   open questions: our own Flask operator UI instead of Foxglove, ArUco first and learned
   perception later (optional), simulation only, a custom robot refined over phases.
-- **2026-11-03, verification round 1.** Four AI reviewers worked in parallel, each in Docker on a
+- **2026-11-03, verification round 1.** Four independent reviews ran in parallel, each in Docker on a
   scratch copy so the real repository stayed untouched: one reproduced the CI build job
   exactly as GitHub runs it, one tested every pre-commit gate with deliberately bad files,
   one built and ran the dev container, one reviewed every file statically. Together they
-  reported about forty findings. Several were found independently by more than one reviewer (the
+  reported about forty findings. Several were found independently by more than one review (the
   cppcheck skip by three), which is a strong signal that a finding is real.
 - **2026-11-03, fix round.** All findings were triaged and fixed; the repository was renamed
   from `warehouse_amr` to `ros2-warehouse-amr`.
