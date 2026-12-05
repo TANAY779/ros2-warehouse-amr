@@ -162,12 +162,7 @@ def rasterize(layout, resolution=RESOLUTION):
     partly covered on every side and stay unknown although a corner of it is open.)
     """
     boxes = [solid.box for solid in seen_solids(layout)]
-    # The grid covers every seen solid plus MARGIN, its corners on multiples of the resolution.
-    x0 = _snap(min(box.x0 for box in boxes) - MARGIN, resolution, math.floor)
-    y0 = _snap(min(box.y0 for box in boxes) - MARGIN, resolution, math.floor)
-    x1 = _snap(max(box.x1 for box in boxes) + MARGIN, resolution, math.ceil)
-    y1 = _snap(max(box.y1 for box in boxes) + MARGIN, resolution, math.ceil)
-    width, height = round((x1 - x0) / resolution), round((y1 - y0) / resolution)
+    x0, y0, width, height = grid(layout, resolution)
 
     solid = np.zeros((height, width), dtype=bool)     # [row, column], row 0 in the south
     for box in boxes:
@@ -191,6 +186,22 @@ def rasterize(layout, resolution=RESOLUTION):
     cells[free] = occupancy.FREE
     cells[solid & beside_free] = occupancy.OCCUPIED
     return occupancy.OccupancyMap(cells, resolution, (x0, y0, 0.0))
+
+
+def grid(layout, resolution=RESOLUTION):
+    """
+    Return the layout's own grid as (x0, y0, width, height): x0, y0 its south-west corner.
+
+    It covers every seen solid plus MARGIN, and its corners sit on multiples of the
+    resolution, so cell edges fall on the layout's round numbers. rasterize() draws its map on
+    it, and the costmap filter masks (masks.py) use the same grid.
+    """
+    boxes = [solid.box for solid in seen_solids(layout)]
+    x0 = _snap(min(box.x0 for box in boxes) - MARGIN, resolution, math.floor)
+    y0 = _snap(min(box.y0 for box in boxes) - MARGIN, resolution, math.floor)
+    x1 = _snap(max(box.x1 for box in boxes) + MARGIN, resolution, math.ceil)
+    y1 = _snap(max(box.y1 for box in boxes) + MARGIN, resolution, math.ceil)
+    return x0, y0, round((x1 - x0) / resolution), round((y1 - y0) / resolution)
 
 
 def _snap(value, resolution, rounding):

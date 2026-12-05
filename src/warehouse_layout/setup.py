@@ -38,14 +38,16 @@ setup(
     maintainer_email='tanay.baisware@gmail.com',
     description='The warehouse from one file: layout.yaml, its loader and schema check, '
                 'the layout fit rules, a to-scale preview picture, the generators of the '
-                'Gazebo world, the location registry and the expected inventory, and the map '
-                'tools: rasterize (the map the lidar would make) and check_map (a saved map '
-                'against the layout).',
+                'Gazebo world, the location registry, the expected inventory and the keepout '
+                'and speed masks of the costmap filters, and the map tools: rasterize (the map '
+                'the lidar would make), check_map (a saved map against the layout) and masks '
+                '(the masks against their rules).',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [
             'check_map = warehouse_layout.check_map:main',
             'generate = warehouse_layout.cli:main',
+            'masks = warehouse_layout.mask_report:main',
             'preview = warehouse_layout.preview:main',
             'rasterize = warehouse_layout.rasterize:main',
         ],

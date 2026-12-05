@@ -1,7 +1,7 @@
 # Warehouse layout: the single source of the warehouse (plan D8).
 #
 # Everything about the warehouse is made from this file: the Gazebo world, the location
-# registry (named poses) and the expected inventory now; the keepout and speed masks (P3), the
+# registry (named poses), the expected inventory and the keepout and speed masks (P3) now; the
 # dock database (P5), tag placement (P7), scan routes (P8) and the route graph (P11) later.
 # warehouse_layout/model.py reads it and derives rows, bays, slots, aisles, poses and zones;
 # warehouse_layout/rules.py holds the fit rules. The package README describes every key.
@@ -117,6 +117,32 @@ zones:
   speed:                   # Phase 3 SpeedFilter limits, m/s
     - {id: staff_crossing, limit: 0.3, polygon: [[14.0, -2.0], [18.0, -2.0], [18.0, 3.0], [14.0, 3.0]]}
     - {id: packing_area, limit: 0.3, polygon: [[3.0, -0.2], [8.0, -0.2], [8.0, 1.6], [3.0, 1.6]]}
+  # How far the costmap masks reach beyond the zones (plan §3.3). `generate` writes the masks;
+  # `ros2 run warehouse_layout masks --report` prints every margin worked out from these values,
+  # the robot's size in robot.yaml and Nav2's speed limits.
+  margins:
+    # m: how far AMCL's estimate may be off (its acceptance limit). The controller's keepout
+    # mask is each keepout zone grown by this much, and every other margin includes it.
+    localization: 0.10
+    # m: the masks' cell size, as the map's. A cell is in a mask if any part of it is, so a mask
+    # reaches up to one cell diagonal (0.071 m) past its margin. The planning mask's lethal core:
+    # padded corner radius 0.456 + localization 0.10 + one cell diagonal 0.071 = 0.627 m, rounded
+    # up to a whole cell, 0.65 m. Smac checks only the robot's centre; a centre outside the core
+    # can turn in place without the padded corners touching the controller's mask.
+    raster_cell: 0.05
+    # m: beyond the core the planning mask falls from 99 to 1 over this distance, our own
+    # inflation for zones. Without it the cheapest path runs along the core's edge, and every
+    # tracking error lands in the controller's footprint check ("collision ahead").
+    keepout_ramp: 0.30
+    # s: from the centre entering a speed zone to the base slowing down: the local costmap
+    # updates at 10 Hz (0.1 s), then one controller and one smoother period (0.05 s each).
+    # A speed zone grows by the distance to brake from Nav2's top speed to its limit, plus the
+    # distance driven in this time, plus localization, rounded up to a whole cell:
+    #   0.3 m/s: (1.0² - 0.3²) / (2 x 1.0) + 1.0 x 0.20 + 0.10 = 0.755 -> 0.80 m
+    #   0.5 m/s: (1.0² - 0.5²) / (2 x 1.0) + 1.0 x 0.20 + 0.10 = 0.675 -> 0.70 m
+    # 1.0 m/s and 1.0 m/s² are the velocity smoother's max_velocity and max_decel, read from
+    # warehouse_navigation/config/nav2_params.yaml.
+    speed_filter_latency: 0.20
 
 corridors:                 # clear widths checked by the fit rules: along axis, through the point at
   - {id: main_aisle, at: [4.4, 1.5], axis: y}          # packing counter to the row guards

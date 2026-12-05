@@ -9,11 +9,13 @@ warehouse work for our robot, and draws a to-scale preview.
 Pure Python, no ROS nodes: everything here runs without a ROS graph. The robot's
 dimensions come from `robot.yaml` through `warehouse_description.robot_config`.
 
-From the same `layout.yaml` it generates three files that are committed to git: the Gazebo
-world, the location registry and the expected inventory ([Generated files](#generated-files)).
-Two map tools compare the layout with what the lidar sees ([Map tools](#map-tools)):
-`rasterize` draws the map an ideal SLAM run would make, and `check_map` measures how well a
-saved map lines up with the layout.
+From the same `layout.yaml` it generates files that are committed to git: the Gazebo world,
+the location registry, the expected inventory ([Generated files](#generated-files)) and the
+three masks of Nav2's keepout and speed filters
+([The keepout and speed masks](#the-keepout-and-speed-masks)). Two map tools compare the layout
+with what the lidar sees ([Map tools](#map-tools)): `rasterize` draws the map an ideal SLAM run
+would make, and `check_map` measures how well a saved map lines up with the layout. The `masks`
+command checks the masks against their rules.
 
 ## Try it
 
@@ -25,6 +27,8 @@ ros2 run warehouse_layout generate                         # from the workspace 
 ros2 run warehouse_layout generate --check                 # exit 1 if a generated file is stale
 ros2 run warehouse_layout rasterize --out /tmp/layout_map  # the map the lidar would make
 ros2 run warehouse_layout check_map /tmp/layout_map.yaml --overlay /tmp/overlay.png
+ros2 run warehouse_layout masks --report                   # the masks against their rules
+ros2 run warehouse_layout masks --overlay /tmp/masks.png   # the masks over the SLAM map
 ```
 
 `preview` prints one `[PASS]` or `[FAIL]` line per fit rule with what it measured, writes the
@@ -47,12 +51,14 @@ between edits (only after a new file appears).
 | `warehouse_layout/rules.py` | The fit rules (plan §3.6): one function per rule, each returning a `RuleResult` whose violations name the object at fault; `check()` runs them all |
 | `warehouse_layout/geometry.py` | Plan-view geometry: axis-aligned boxes, polygons, distances, segment and ray tests |
 | `warehouse_layout/preview.py` | The `preview` command (matplotlib, no display needed) |
-| `warehouse_layout/cli.py` | The `generate` command: writes the generated files into the source tree, or compares them (`--check`) |
+| `warehouse_layout/cli.py` | The `generate` command: writes the generated files into the source tree, or compares them (`--check`). Each file is an `Output` that holds its bytes, so the binary mask images go the same way as the text files |
 | `warehouse_layout/world.py`, `registry.py`, `inventory.py` | The generators of the Gazebo world, the location registry and the expected inventory |
 | `warehouse_layout/formatting.py` | What makes the generated files byte-identical run to run: fixed number formats, YAML written as text, the do-not-edit notice |
-| `warehouse_layout/occupancy.py` | Map files in map_server's format (a YAML file and a PGM image): `OccupancyMap`, `load()` as map_server reads them, `save()` as map_saver_cli writes them. A malformed file raises `MapError` naming the file and the problem |
-| `warehouse_layout/rasterize.py` | What the lidar sees at its scan plane: `surfaces()` (the faces it can see, as points with directions) and `rasterize()` (the map an ideal SLAM run would make); the `rasterize` command |
+| `warehouse_layout/occupancy.py` | Map files in map_server's format (a YAML file and a PGM image): `OccupancyMap`, `load()` as the map tools read them, `save()` as map_saver_cli writes them, `encode()` in trinary or scale mode, and `load_published()`, which gives the cell values map_server publishes (1-99 included). A malformed file raises `MapError` naming the file and the problem |
+| `warehouse_layout/rasterize.py` | What the lidar sees at its scan plane: `surfaces()` (the faces it can see, as points with directions), `grid()` (the layout's own grid, which the masks share) and `rasterize()` (the map an ideal SLAM run would make); the `rasterize` command |
 | `warehouse_layout/check_map.py` | The `check_map` command: the ICP fit of a map to the faces, the distances, the acceptance criteria and the overlay picture |
+| `warehouse_layout/masks.py` | The keepout and speed masks: their margins (from `zones.margins`, `robot.yaml` and Nav2's velocity smoother), each cell's exact distance to a zone, the three masks and their files |
+| `warehouse_layout/mask_report.py` | The `masks` command: the nine mask rules, the margins, each mask's grid and cell hash, the registry poses against the masks, and the overlay picture |
 | `generated/locations.yaml`, `generated/expected_inventory.yaml` | Generated and committed: do not edit (the world goes to `warehouse_gazebo/worlds/`) |
 
 ## Frame and units
@@ -85,7 +91,7 @@ digits and `_`; in Python an object's `id` is its `name`, so no attribute shadow
 | `spawns` | `<robot>: {x, y, yaw}` |
 | `fixtures` | `id`, `kind` (picks the colour), `x`, `y`, `height`: solid boxes from the floor |
 | `fences` | `id`, `path` (segments parallel to x or y), `gates` (`segment` index from 0, `span`), `thickness`, `kick_plate_height`, `height` |
-| `zones` | `pick_aisle_speed`, `keepout` (`id`, `polygon`), `speed` (`id`, `limit`, `polygon`) |
+| `zones` | `pick_aisle_speed`, `keepout` (`id`, `polygon`), `speed` (`id`, `limit`, `polygon`), `margins` (`localization`, `raster_cell`, `keepout_ramp`, `speed_filter_latency`: the inputs of the masks' margins, [below](#where-the-numbers-come-from)) |
 | `corridors` | `id`, `at: [x, y]`, `axis`: where the corridor rule measures a clear width |
 | `markings` | `line_width`, `bay_margin`, `zebras` (`id`, `x`, `y`, `stripe`, `walk`) |
 | `inventory` | `fill_ratio`, `skus`, `tote: {length, width, height, setback}` |
@@ -158,8 +164,9 @@ Every colour of the world and the preview is in `style:`, so changing the look i
 ## Generated files
 
 `ros2 run warehouse_layout generate`, run from the workspace root, reads
-`src/warehouse_layout/config/layout.yaml` and the robot's size from
-`src/warehouse_description/config/robot.yaml` (the source tree, not the install; `--src`
+`src/warehouse_layout/config/layout.yaml`, the robot's size from
+`src/warehouse_description/config/robot.yaml` and Nav2's top speed and braking from
+`src/warehouse_navigation/config/nav2_params.yaml` (the source tree, not the install; `--src`
 points elsewhere) and writes:
 
 | File | What it holds | Read by |
@@ -167,8 +174,9 @@ points elsewhere) and writes:
 | `src/warehouse_gazebo/worlds/warehouse.sdf` | The Gazebo world: 32 static models (with the ground plane), 461 visuals, 89 collisions (a box per solid of the layout, and the ground plane) | `gazebo.launch.py world:=warehouse` |
 | `generated/locations.yaml` | Poses by location ID (3 spawns, 1 drop, 3 docked and 3 staging poses, 36 picks with their aisle and bays), the docks' contact and tag points, the 8 pick-aisle segments, the keepout and speed zones, the routes | spawn poses in `sim.launch.py`, Phase 4 location lookups, Phase 5 docking, the route driver |
 | `generated/expected_inventory.yaml` | 207 totes in 414 slots: per slot the tote ID (also its ArUco tag ID, 20 and up) and its SKU; 60 SKUs, each in 3 or 4 totes | Phase 8 inventory checks; the world shows these totes when `style.show_totes` is true |
+| `src/warehouse_navigation/masks/{keepout_global,keepout_local,speed}.{yaml,pgm}` | The three masks of the costmap filters, each a map file and its image: 636 x 428 cells of 0.05 m ([The keepout and speed masks](#the-keepout-and-speed-masks)) | Nav2's keepout and speed filters, from stage S6b; `masks --report` |
 
-It prints what it wrote, rewrites only files whose text changed, and warns if the layout breaks
+It prints what it wrote, rewrites only files whose bytes changed, and warns if the layout breaks
 a fit rule. `generate --check` writes nothing and exits 1, naming the file, if one is stale or
 missing.
 
@@ -348,6 +356,212 @@ it belongs to; but to pair them, you must already know how the map sits on the l
 - **About the origin:** the fit turns the map about the world origin, robot1's spawn, where
   the mapping run starts. Its result is the transform from the map frame to the world frame,
   which should be the identity (P2-D2).
+
+## The keepout and speed masks
+
+Nav2's costmap filters change a costmap wherever a *mask* tells them to. A mask is a map file
+like the SLAM map (a YAML file and a PGM image in map_server's format), but its cells hold the
+filter's values instead of free and occupied. `generate` writes three masks from the layout's
+zones into `src/warehouse_navigation/masks/` (six files, committed like the world), and
+`ros2 run warehouse_layout masks` checks them against the rules of plan §3.3. The servers that
+publish the masks and the filters that read them come in the next stage of Phase 3b (S6b).
+
+| Mask | Read by | Cell values | Mode |
+|---|---|---|---|
+| `keepout_global` (planning) | the KeepoutFilter of the global costmap: the planner | 100 (lethal) within 0.65 m of a keepout zone, the *core*; 99 down to 1 over the next 0.30 m, the *ramp*; 0 beyond | scale |
+| `keepout_local` (controller) | the KeepoutFilter of the local costmap: the controller's footprint check | 100 within 0.10 m of a keepout zone; 0 beyond | trinary |
+| `speed` | the SpeedFilter of the local costmap | the zone's limit x 100 (30 for 0.3 m/s, 50 for 0.5 m/s) within its speed margin, the lower where two meet; 0 (no limit) elsewhere | scale |
+
+The keepout zones are the three in `layout.yaml` (machinery, forklift area, packer walkway) and a
+box round each dock's plate and contact bar. The bars are 0.12 m high, below every lidar's scan
+plane, so the planner learns about them only from the mask. The speed zones are the two in
+`layout.yaml` (staff crossing and packing area, 0.3 m/s) and one per pick-aisle segment
+(0.5 m/s).
+
+### Why two keepout masks, and why they nest
+
+The two halves of Nav2 check for collisions in different ways. The planner, Smac 2D, checks
+only the cell under the robot's centre, and treats a cost of 253 or more as blocked. The
+controller (Regulated Pure Pursuit, and the Rotation Shim before it) checks the robot's padded
+outline against the local costmap and stops at 254. So one mask cannot serve both:
+
+- the planner's mask must be grown by the robot's turning radius, because a centre that stands
+  just outside it still needs room for the corners to swing;
+- the controller's mask needs only the localization error, because the controller already
+  checks the outline.
+
+The two must **nest**: wherever the planner lets the robot's centre stand, the robot must be able
+to turn in place without its padded corners touching the controller's mask. That sets the core:
+
+```text
+core = padded corner radius + localization + one cell diagonal
+     = 0.456 + 0.10 + 0.071 = 0.627 m, rounded up to a whole cell: 0.65 m
+```
+
+The cell diagonal pays for the rasterising (below). `masks` measures the nesting itself: the
+smallest gap between a cell outside the core and a cell of the controller mask is 0.500 m, more
+than the padded corner radius of 0.456 m. A first draft sized the core from the unpadded 0.40 m
+radius (0.55 m), and the two masks did not nest for turns in place.
+
+### The ramp: our own inflation for zones
+
+Nav2 never inflates a keepout cell: the filters run after every costmap layer, the inflation
+layer included. With a bare core, Smac's cheapest path would run along the core's edge, and every
+bit of tracking error would land in the controller's footprint check ("collision ahead"). So
+beyond the core the planning mask falls from 99 to 1 over 0.30 m. The KeepoutFilter turns values
+1-99 into costs 3-251, and Smac keeps away from those costs where there is room. Along a straight
+zone edge the cells read 83, 66, 50, 34, 17 and 1 at 0.70, 0.75, ... 0.95 m. If S6b's runs pass
+too close to a core, the ramp's width is the first thing to tune, then the core (by 0.05 m).
+
+### Speed margins from braking
+
+The SpeedFilter reads the cell under the robot's centre. When the centre reaches a speed zone's
+mask, the robot must already be able to reach the zone's limit by the time it reaches the zone
+itself. So each zone is grown by
+
+```text
+margin = (top² - limit²) / (2 x braking) + top x latency + localization
+0.3 m/s zones: (1.0² - 0.3²) / 2.0 + 1.0 x 0.20 + 0.10 = 0.455 + 0.200 + 0.100 = 0.755 m -> 0.80 m
+0.5 m/s zones: (1.0² - 0.5²) / 2.0 + 1.0 x 0.20 + 0.10 = 0.375 + 0.200 + 0.100 = 0.675 m -> 0.70 m
+```
+
+That is the braking distance from Nav2's top speed (1.0 m/s) at the velocity smoother's 1.0 m/s²,
+the distance driven while the new limit reaches the base (0.20 s: the local costmap updates at
+10 Hz, then one controller period and one smoother period of 0.05 s each), and the localization
+error, rounded up to a whole cell. Where the grown zones of two limits meet, the lower limit
+wins (none meet in this layout).
+
+### Where the numbers come from
+
+| Input | Value | From |
+|---|---|---|
+| `localization` | 0.10 m | `zones.margins` in `layout.yaml`: how far AMCL's estimate may be off (its acceptance limit). It is the controller mask's whole margin and part of every other |
+| `raster_cell` | 0.05 m | `zones.margins`: the masks' cell size, as the map's |
+| `keepout_ramp` | 0.30 m | `zones.margins` |
+| `speed_filter_latency` | 0.20 s | `zones.margins` |
+| padded corner radius | 0.456 m | `robot.yaml`, through `robot_config`: the distance from the centre to a corner of the outline grown by Nav2's 0.04 m footprint padding |
+| top speed, braking | 1.0 m/s, 1.0 m/s² | the velocity smoother's `max_velocity[0]` and `-max_decel[0]` in `warehouse_navigation/config/nav2_params.yaml`: every command Nav2 sends passes the smoother |
+
+Nothing is typed in twice. After a change to one of these, `generate --check` fails if the masks
+change, until they are written again; `masks --report` prints each margin worked out from them.
+
+### Rasterising and encoding
+
+- **The grid** is the layout's own (`rasterize.grid()`): 636 x 428 cells of 0.05 m with the
+  south-west corner at (-2.2, -2.7), the same grid `rasterize` draws on. The filters look a cell
+  up by its position, so the masks need not share the SLAM map's grid.
+- **A cell is in a grown zone if any part of it is**, its edges included. `cell_distances()`
+  measures each cell's square against the zone's polygon exactly, not from the cell's centre,
+  which can be off by half a cell diagonal. Distances are rounded to a micrometre, so a cell that
+  just touches a margin is in on every computer. Every zone corner here lies on a multiple of
+  0.05 m, so the first cell beyond a zone edge touches the edge: each mask reaches one cell
+  (0.05 m) past its margin there, and a little more round a corner, never more than one cell
+  diagonal (0.071 m). That cell also covers the half cell a costmap with other cell edges can
+  lose, since a filter looks the mask up at each costmap cell's centre.
+- **Scale mode** (the planning and speed masks): map_server loads a grey value p as
+  round(100 x (1 - p / 255)), so `encode()` writes the value v as 2.55 x (100 - v), rounded: 255
+  is 0, 128 is 50 and 0 is 100. One grey step is 0.39 of a value, so every value 0-100 has a grey
+  value of its own. The controller mask is trinary, like the SLAM map (0 is 100, 254 is 0).
+- **No unknown cells:** an unknown cell makes the SpeedFilter log an error and keep its last
+  limit.
+- **`cells sha256`:** the SHA-256 of a mask's values, one per line, row by row from the origin,
+  the order of `nav_msgs/OccupancyGrid`. It is what
+  `ros2 topic echo --once --field data <mask topic> | grep -oE -- '-?[0-9]+' | sha256sum` gives for
+  the published mask, so stage S6b can check by hand that every published cell holds the
+  intended value (plan §3.6, H9).
+
+### Goal poses against the zones
+
+A goal pose must have its centre outside the core, so the planner can reach it, and its 0.556 m
+goal circle (the padded corner radius plus 0.10 m, plan §2.6) clear of the controller mask, so the
+turn when the robot leaves passes the footprint check. A first draft asked for the circle to clear
+the grown planning mask, which counts the margin twice: all three dock staging poses failed it.
+With this rule every goal pose passes; the staging poses, the tightest, have their centre 0.320 m
+outside the core and their circle 0.264 m clear of the controller mask. The docked poses lie
+inside the core on purpose: docking (Phase 5) drives there through the controller mask, so they
+are listed as "docking only".
+
+### The masks command
+
+```bash
+ros2 run warehouse_layout masks                           # one [PASS] or [FAIL] line per rule
+ros2 run warehouse_layout masks --report                  # also the margins, grids, hashes and poses
+ros2 run warehouse_layout masks --overlay /tmp/masks.png  # the masks over the SLAM map
+```
+
+Like `generate`, it reads the source tree (`--src`), and the SLAM map
+`src/warehouse_navigation/maps/warehouse.yaml` (`--map`). It builds the masks as `generate`
+does and checks nine rules:
+
+| Rule | Checks |
+|---|---|
+| zones | every cell a keepout zone touches is 100 in both keepout masks |
+| core | the planning mask is 100 within 0.65 m of a keepout zone, and nowhere else |
+| ramp | beyond the core it holds 1-99, never rising with the distance, out to 0.95 m, and 0 beyond |
+| controller | the controller mask is 100 within 0.10 m of a keepout zone, 0 elsewhere |
+| nesting | the smallest gap between a cell outside the core and a controller-mask cell is at least the padded corner radius. It measures the gap between the cells' squares with a distance transform (`scipy.ndimage`) of the controller mask grown by one cell |
+| speed | each speed zone's margin holds its limit x 100, the lower where two meet, and every other cell 0 |
+| files | the six files are current, and map_server's rule (32-bit floats, `load_published()`) reads them back as exactly these values, none unknown |
+| goal poses | every spawn, drop, staging and pick pose, as above |
+| connectivity | the free space of the robot's centre on the SLAM map (known-free cells more than the padded inscribed radius, 0.28 m, from every occupied or unknown cell), minus the cores, is one region (counting regions over 0.1 m²) that holds every goal pose. The cores are looked up at the map's cell centres, as the global costmap's filter does |
+
+Exit codes: 0 every rule passes; 1 a rule fails; 2 an input cannot be read, or the overlay
+cannot be written. With `localization: 0.40` in a copy of `layout.yaml`, for example, the core
+grows to 0.95 m, the staging circles reach 0.036 m into the controller mask, and the goal-pose and
+connectivity rules fail.
+
+The report on this layout (the pose table cut short: it lists all 46 registry poses, nearest a
+zone first):
+
+```text
+Margins: how far each mask reaches beyond its zones
+  core        padded corner radius 0.456 + localization 0.100 + cell diagonal 0.071 = 0.627 m, rounded up to a whole cell: 0.65 m
+  ramp        0.30 m beyond the core, to 0.95 m: the planning mask falls from 99 to 1
+  controller  localization 0.10 m
+  speed 0.3   braking (1.0² - 0.3²) / (2 x 1.0) 0.455 + latency 1.0 x 0.20 0.200 + localization 0.100 = 0.755 m, rounded up: 0.80 m (mask value 30)
+  speed 0.5   braking (1.0² - 0.5²) / (2 x 1.0) 0.375 + latency 1.0 x 0.20 0.200 + localization 0.100 = 0.675 m, rounded up: 0.70 m (mask value 50)
+  (top speed 1.0 m/s and braking 1.0 m/s²: the velocity smoother's max_velocity and max_decel in warehouse_navigation/config/nav2_params.yaml)
+
+Masks, on the layout's grid (0.05 m cells, south-west corner (-2.2, -2.7)); generate writes them into src/warehouse_navigation/masks/
+  keepout_global  planning keepout mask, scale mode: 53,700 cells at 100, 9,192 cells at 1-99
+                  grid: resolution 0.05000000074505806 (0.05 as a float32), width 636, height 428, origin (-2.2, -2.7, 0.0)
+                  cells sha256 810b95aad433faa95cc013bc85166a8c5870e62cb334a94ee1e2f59076ff3dad
+  keepout_local   controller keepout mask, trinary mode: 36,384 cells at 100
+                  grid: resolution 0.05000000074505806 (0.05 as a float32), width 636, height 428, origin (-2.2, -2.7, 0.0)
+                  cells sha256 d55f7111a4b2a3b43fbd7aaed50f040e673cea03f8692c0a0020634580b60a8e
+  speed           speed mask, scale mode: 23,802 cells at 30, 55,040 cells at 50
+                  grid: resolution 0.05000000074505806 (0.05 as a float32), width 636, height 428, origin (-2.2, -2.7, 0.0)
+                  cells sha256 480cfe1a06faa30df43f212621442732352f977e55f6fd309232c36dec3bc5bf
+
+Registry poses (46), nearest a keepout zone first. centre-to-core: distance - 0.65; circle-to-controller: from the 0.556 m goal circle to the nearest controller-mask cell
+  pose            kind         nearest keepout    distance centre-to-core circle-to-controller  goal rule
+  dock_1_docked   dock_docked  dock_1_bar_keepout    0.270         -0.380               -0.436  docking only
+  dock_1_staging  dock_staging dock_1_bar_keepout    0.970         +0.320               +0.264  PASS
+  drop_pack_1     drop         packer_walkway        1.400         +0.750               +0.694  PASS
+  spawn_robot2    spawn        packer_walkway        3.500         +2.850               +2.794  PASS
+  ...
+
+[PASS] every keepout zone lies inside both keepout masks: 6 zones (3 listed, 3 dock bars); the 33,616 cells they touch are 100 in both
+[PASS] planning mask: 100 within the core (0.65 m) of a keepout zone, and nowhere else: 53,700 cells within 0.65 m
+[PASS] planning mask: 1-99 beyond the core, falling to 1 at 0.95 m, 0 beyond: 9,192 cells hold 1-98, never rising outward; along a straight edge 0.70 m 83, 0.75 m 66, 0.80 m 50, 0.85 m 34, 0.90 m 17, 0.95 m 1
+[PASS] controller mask: 100 within 0.10 m of a keepout zone, 0 elsewhere: 36,384 cells within 0.10 m
+[PASS] the keepout masks nest: from any cell outside the core the robot turns in place clear of the controller mask: smallest gap 0.500 m >= padded corner radius 0.456 m (0.044 m to spare)
+[PASS] speed mask: limit x 100 within each speed zone's margin, the lower where two meet, 0 elsewhere: 30 in 23,802 cells (2 zones at 0.3 m/s, grown 0.80 m); 50 in 55,040 cells (8 zones at 0.5 m/s, grown 0.70 m); no cell where two limits meet
+[PASS] the six files are current, and load as these values with no unknown cell: warehouse_navigation/masks/: 3 masks read back with map_server's rule (32-bit floats), every cell as intended
+[PASS] goal poses: centre outside the core, 0.556 m circle clear of the controller mask: 43 goal poses; tightest dock_1_staging: centre +0.320 m outside the core, circle +0.264 m clear of the controller mask; 3 docked poses are for docking only (Phase 5)
+[PASS] the free space of the robot centre minus the cores is one region holding every goal pose: 1 region larger than 0.1 m² (149,108 cells, 372.8 m²); 43 of 43 goal poses in it
+9 of 9 mask rules pass
+```
+
+The free region (149,108 cells) is a little smaller than one measured with the cores drawn from
+cell centres (149,933 at 0.65 m): a rasterised core reaches one cell further at a straight edge.
+
+**The overlay** draws three panels and a key. On the left, the keepout masks over the SLAM map,
+in one red from light to dark: the ramp, the core, then the controller mask, with each zone's
+own outline in white. On the right, the speed mask, darker amber for the slower limit. Below, a
+close-up of the docks: each staging pose with its goal circle, which clears the controller mask
+round the bar's box by 0.264 m. Walls stay drawn over the core and the ramp, so you can see
+where a zone meets a wall.
 
 ## Design notes
 

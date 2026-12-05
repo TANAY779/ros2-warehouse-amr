@@ -20,13 +20,16 @@ Usage, from the workspace root::
     ros2 run warehouse_layout generate            # write the files that changed
     ros2 run warehouse_layout generate --check    # write nothing; exit 1 if one is stale
 
-It reads the source tree, not the install: src/warehouse_layout/config/layout.yaml and the
-robot's size from src/warehouse_description/config/robot.yaml (``--src`` points elsewhere).
-It writes, in the source tree:
+It reads the source tree, not the install: src/warehouse_layout/config/layout.yaml, the
+robot's size from src/warehouse_description/config/robot.yaml, and Nav2's top speed and
+braking from src/warehouse_navigation/config/nav2_params.yaml, which size the speed mask
+(``--src`` points elsewhere). It writes, in the source tree:
 
 - warehouse_gazebo/worlds/<name>.sdf: the Gazebo world (world.py);
 - warehouse_layout/generated/locations.yaml: the location registry (registry.py);
-- warehouse_layout/generated/expected_inventory.yaml: the expected inventory (inventory.py).
+- warehouse_layout/generated/expected_inventory.yaml: the expected inventory (inventory.py);
+- warehouse_navigation/masks/{keepout_global,keepout_local,speed}.{yaml,pgm}: the masks of
+  Nav2's keepout and speed filters, each a map file and its image (masks.py).
 
 The files are committed to git rather than made at build time (plan P2-D1): a layout change
 then shows up in review as a change to the world and the registry, and Gazebo and later nodes
@@ -35,7 +38,7 @@ the layout gives now. A file is rewritten only when its text changes, so an unch
 keeps its date.
 
 Exit codes: 0 done (or, with --check, every file current); 1 with --check, a file is stale or
-missing; 2 the layout or robot.yaml cannot be read.
+missing; 2 the layout, robot.yaml or nav2_params.yaml cannot be read.
 """
 
 import argparse
@@ -45,6 +48,7 @@ import sys
 
 from warehouse_description import robot_config
 from warehouse_layout import inventory
+from warehouse_layout import masks
 from warehouse_layout import model
 from warehouse_layout import registry
 from warehouse_layout import rules
@@ -54,37 +58,47 @@ from warehouse_layout import world
 @dataclass(frozen=True)
 class Output:
     """
-    One generated file: where it goes, its text and a one-line summary of what it holds.
+    One generated file: where it goes, its bytes and a one-line summary of what it holds.
 
     ``path`` is relative to the package directory, in the source tree (src/<package>/<path>)
-    and in the install (the package's share directory) alike.
+    and in the install (the package's share directory) alike. ``data`` holds bytes, not text,
+    because a mask's image is binary; a text file is its UTF-8 encoding.
     """
 
     package: str
     path: str
-    text: str
+    data: bytes
     summary: str
 
 
-def outputs(layout):
-    """Return every file generated from the layout, as Output, in a fixed order."""
+def outputs(layout, nav2):
+    """
+    Return every file generated from the layout, as Output, in a fixed order.
+
+    ``nav2`` is a masks.Nav2Limits (Nav2's top speed and braking), which sizes the speed mask.
+    """
     totes = inventory.expected_inventory(layout)
     world_text = world.render(layout)
-    return (
-        Output('warehouse_gazebo', f'worlds/{layout.name}.sdf', world_text,
+    found = [
+        Output('warehouse_gazebo', f'worlds/{layout.name}.sdf', world_text.encode('utf-8'),
                world.summary(world_text)),
-        Output('warehouse_layout', 'generated/locations.yaml', registry.render(layout),
-               registry.summary(layout)),
+        Output('warehouse_layout', 'generated/locations.yaml',
+               registry.render(layout).encode('utf-8'), registry.summary(layout)),
         Output('warehouse_layout', 'generated/expected_inventory.yaml',
-               inventory.render(layout, totes), inventory.summary(layout, totes)),
-    )
+               inventory.render(layout, totes).encode('utf-8'),
+               inventory.summary(layout, totes)),
+    ]
+    found += [Output(masks.PACKAGE, f'{masks.FOLDER}/{name}', data, summary)
+              for name, data, summary in masks.files(masks.build(layout, nav2))]
+    return tuple(found)
 
 
 def main(argv=None):
     """Run the generate command; return its exit code."""
     parser = argparse.ArgumentParser(
-        description='Generate the Gazebo world, the location registry and the expected '
-                    'inventory from layout.yaml, in the source tree.')
+        description='Generate the Gazebo world, the location registry, the expected inventory '
+                    "and the masks of Nav2's keepout and speed filters from layout.yaml, in the "
+                    'source tree.')
     parser.add_argument('--src', default='src',
                         help='the workspace source directory (default: ./src)')
     parser.add_argument('--check', action='store_true',
@@ -96,12 +110,13 @@ def main(argv=None):
     try:
         robot = robot_config.load(robot_path)
         layout = model.load(layout_path, robot=robot)
-        files = outputs(layout)
+        nav2 = masks.read_nav2_limits(masks.nav2_params_path(args.src))
+        files = outputs(layout, nav2)
     except OSError as error:
         print(f'error: {error}\nRun this from the workspace root (the folder with src/ in it), '
               'or pass --src.', file=sys.stderr)
         return 2
-    except ValueError as error:   # a LayoutError, a bad robot.yaml, or too many totes
+    except ValueError as error:   # a LayoutError, a bad robot.yaml or Nav2 limit, too many totes
         print(f'error: {error}', file=sys.stderr)
         return 2
 
@@ -128,7 +143,7 @@ def _write(src, files):
     for output in files:
         path = os.path.join(src, output.package, output.path)
         # Bytes, not text: no newline translation, so the file is the same on every system.
-        data = output.text.encode('utf-8')
+        data = output.data
         if _read(path) == data:
             print(f'unchanged  {path}: {output.summary}')
             continue
@@ -144,7 +159,7 @@ def _check(src, files):
     for output in files:
         path = os.path.join(src, output.package, output.path)
         found = _read(path)
-        if found != output.text.encode('utf-8'):
+        if found != output.data:
             stale.append(path)
             print(f'{"missing" if found is None else "stale"}: {path}', file=sys.stderr)
     if stale:

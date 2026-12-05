@@ -275,6 +275,21 @@ class Zone:
 
 
 @dataclass(frozen=True)
+class ZoneMargins:
+    """
+    The inputs of the costmap filter masks' margins (layout.yaml ``zones.margins``, plan 3.3).
+
+    masks.py turns them, with the robot's size and Nav2's speed limits, into how far each mask
+    reaches beyond its zones; layout.yaml's comments give each value's reason.
+    """
+
+    localization: float          # m: how far AMCL's estimate may be off
+    raster_cell: float           # m: the masks' cell size
+    keepout_ramp: float          # m: the planning mask's cost ramp beyond its lethal core
+    speed_filter_latency: float  # s: from entering a speed zone to the base slowing down
+
+
+@dataclass(frozen=True)
 class Dock:
     """
     A charging dock against a wall, and the poses a robot uses there (Phase 5).
@@ -438,6 +453,7 @@ class Layout:
     fences: tuple
     keepouts: tuple
     speed_zones: tuple
+    zone_margins: ZoneMargins
     corridors: tuple
     routes: tuple
     markings: tuple
@@ -692,7 +708,7 @@ def _build(data, robot):
         fences = tuple(_read_fence(item) for item in root.sections('fences', []))
         solids += [solid for fence in fences for solid in _fence_solids(fence)]
         with root.section('zones') as section:
-            keepouts, speed_zones = _read_zones(section, docks, aisles)
+            keepouts, speed_zones, zone_margins = _read_zones(section, docks, aisles)
         corridors = tuple(_read_corridor(item) for item in root.sections('corridors', []))
         with root.section('markings') as section:
             line_width, markings = _read_markings(section, hall, robot, spawns, docks, aisles)
@@ -718,7 +734,8 @@ def _build(data, robot):
         name=name, seed=seed, robot=robot, hall=hall, shelving=shelving,
         solids=tuple(solids), rows=rows, aisles=aisles, slots=slots, picks=picks,
         stations=stations, docks=docks, spawns=spawns, fences=fences, keepouts=keepouts,
-        speed_zones=speed_zones, corridors=corridors, routes=routes, markings=markings,
+        speed_zones=speed_zones, zone_margins=zone_margins, corridors=corridors,
+        routes=routes, markings=markings,
         line_width=line_width, inventory=inventory, style=style)
 
 
@@ -1177,7 +1194,14 @@ def _read_zones(section, docks, aisles):
     aisle_limit = section.number('pick_aisle_speed', positive=True)
     speed_zones += [Zone(aisle.name, 'speed', aisle.box.corners(), limit=aisle_limit,
                          generated=True) for aisle in aisles]
-    return tuple(keepouts), tuple(speed_zones)
+
+    with section.section('margins') as margins:
+        zone_margins = ZoneMargins(
+            localization=margins.number('localization', minimum=0.0),
+            raster_cell=margins.number('raster_cell', positive=True),
+            keepout_ramp=margins.number('keepout_ramp', positive=True),
+            speed_filter_latency=margins.number('speed_filter_latency', minimum=0.0))
+    return tuple(keepouts), tuple(speed_zones), zone_margins
 
 
 def _read_corridor(item):

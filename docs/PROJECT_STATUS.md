@@ -23,7 +23,11 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 ## At a glance
 
 - **Current phase (as of 2026-12-06):** Phase 3a (Nav2 navigation) is **done** (tag `phase-3a`),
-  and Phase 3b is next. Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
+  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first stage,
+  S6a, the keep-out and speed masks, is done. `generate` now also writes the three masks of
+  Nav2's costmap filters from the layout's zones, and the new `masks` command checks them against
+  nine rules, all of which pass (log, 2026-12-06, stage S6a). Next is S6b, which loads the masks
+  into Nav2's keepout and speed filters. Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
   laptop (`measure_load`, Gazebo without its window, the physics step as a launch argument, and
   odometry checks from a bag); S2a, Nav2 in the robot scope (`navigation:=true`: Nav2 and
   AMCL in one container drive the robot to a goal pose); S2b, RViz's navigation view, the
@@ -56,8 +60,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   plan's §5 now holds Phase 3a and Phase 3b as two parts. 3a-close (2026-12-06) closed the part:
   an independent review of everything since Phase 2 (two medium findings fixed, none above low
   open), a clean build from a fresh clone, and a demo (`navigate --to pick_4_07` with a 2.5 s
-  teleop override: SUCCEEDED), then the tag `phase-3a` (log, 2026-12-06, stage 3a-close). Next
-  is Phase 3b, starting with S6a, the keep-out and speed masks.
+  teleop override: SUCCEEDED), then the tag `phase-3a` (log, 2026-12-06, stage 3a-close).
   Phase 3 (navigation with keep-out and speed zones, safety) is planned in two parts, each with
   its own learning report, ADR, GIF and tag: Phase 3a, Nav2 navigation (stages S0-S5), then Phase 3b,
   warehouse rules, safety and robot revision C (stages S6a-S11). Phase 2 (warehouse world,
@@ -72,7 +75,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   written. Phases 0, 1 and 2 carry the tags `phase-0`, `phase-1` and `phase-2`. Still open: the
   Phase 1 demo GIF (recorded by the maintainer, Phase 1 report exercise 7) and the owner's own
   teleop map (Phase 2 report exercise 6).
-- **Last updated:** 2026-11-29
+- **Last updated:** 2026-12-06
 - **What runs today** (on `main`): our own robot (revision B, safety yellow and charcoal) drives by
   keyboard (the teleop window) through ros2_control, in an empty Gazebo world or in the generated
   30 x 20 m warehouse (`world:=warehouse`), inside the `/robot1` namespace, with a 360° lidar puck
@@ -86,7 +89,9 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   drive scripted routes, measure localization and odometry against Gazebo's ground truth from a
   bag, measure what a run costs the laptop and how fast Gazebo runs, drive a frozen set of goal
   poses with Nav2 and judge the run from its bag, and override a goal by teleop and judge the stop
-  and the hand-back to Nav2. Gazebo runs with or without its window, and with a 1, 2 or 5 ms
+  and the hand-back to Nav2. The layout also gives the keep-out and speed masks of Nav2's costmap
+  filters, checked by `masks` (Nav2 does not load them yet). Gazebo runs with or without its
+  window, and with a 1, 2 or 5 ms
   physics step for one launch. Measured in Gazebo: sensor rates 10 / 100 / 50 Hz, 0 scanner
   self-hits, wheel odometry within 0.01 % of ground truth over 10 m, EKF within 0.09-0.42 %; the
   saved map lies within 0.043 m and 0.015° of the layout; AMCL stays within 0.092 m of ground truth
@@ -109,7 +114,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 | M1 Core AMR (`v1.0.0`) | 1 | Robot description, ros2_control drive, lidar + IMU, EKF, first drive in Gazebo | **done**, merged 2026-11-05 ([report](phase-reports/phase-01-robot-description.md)); tag `phase-1` on 14cb789, the merge of pull request #2; demo GIF pending |
 | | 2 | Warehouse world generated from a layout file, mapping, localization | **done** 2026-11-08 ([report](phase-reports/phase-02-warehouse-world.md)); tag `phase-2` on 7da18a4 |
 | | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **done** (2026-11-13 to 2026-12-06, tag `phase-3a`): stages S0-S5 (with the stall fix between S3b and S4), the acceptance runs (3a-runs, acceptance met), the documents (3a-docs: [report](phase-reports/phase-03a-nav2-navigation.md), ADR-009) and the review, build and demo (3a-close) |
-| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | planned |
+| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks, done (2026-12-06); next S6b, the costmap filters |
 | | 4a | Interfaces + behaviour-tree task executor | planned |
 | | 4b | Order manager, order generator, KPIs | planned |
 | | 4c | Operator dashboard v1 (Flask): overview, orders, live map, live updates | planned |
@@ -227,10 +232,12 @@ has a `wh_shell` function for that).
   floor in the east; plain uniform racks with no totes until Phase 7. It checks the layout
   against a schema and 9 fit rules (aisle width for the robot, everything the lidar must see
   solid up to 0.40 m, pick poses clear of shelves, ...), draws a to-scale preview, and
-  generates three committed files: the Gazebo world (`warehouse_gazebo/worlds/warehouse.sdf`,
+  generates committed files: the Gazebo world (`warehouse_gazebo/worlds/warehouse.sdf`,
   31 static models), the location registry (`generated/locations.yaml`: slots, 36 pick poses,
-  docks, the drop point, spawns) and the expected inventory (`generated/expected_inventory.yaml`:
-  207 totes, seed 2, data for Phase 8). The output is byte-identical run to run, and
+  docks, the drop point, spawns), the expected inventory (`generated/expected_inventory.yaml`:
+  207 totes, seed 2, data for Phase 8) and, since 2026-12-06, the keep-out and speed masks
+  ([below](#keep-out-and-speed-masks-warehouse_layout-since-2026-12-06)). The output is
+  byte-identical run to run, and
   `generate --check` fails when a committed file is stale. `sim.launch.py world:=warehouse`
   spawns each robot at its spawn pose from the registry; values given on the command line win.
   Measured in Gazebo: spawn pose exact, controllers active, scan at 10 Hz with ranges within
@@ -290,6 +297,40 @@ has a `wh_shell` function for that).
 
 - **Where it lives:** `warehouse_layout/warehouse_layout/` (`rasterize.py`, `check_map.py`,
   `occupancy.py`); the package README's "Map tools" section explains the map files and the fit.
+
+### Keep-out and speed masks (`warehouse_layout`, since 2026-12-06)
+
+- **What it is:** the three masks of Nav2's costmap filters, made from the layout's zones (plan
+  §3.3, stage S6a): `keepout_global` for the planner, `keepout_local` for the controller's
+  footprint check, and `speed`. `generate` writes them as map files (YAML and PGM) into
+  `warehouse_navigation/masks/`, committed like the world, and the `masks` command checks them.
+- **What it does:** the planning mask is lethal within a core of 0.65 m round each keep-out zone
+  (padded corner radius 0.456 + localization 0.10 + one cell diagonal 0.071 = 0.627 m, rounded up
+  to a whole cell) and falls from 99 to 1 over a 0.30 m ramp beyond it; the controller mask is
+  lethal within 0.10 m; the speed mask holds 30 within 0.80 m of the two 0.3 m/s zones and 50
+  within 0.70 m of the eight pick-aisle zones (braking from Nav2's 1.0 m/s at 1.0 m/s², plus
+  0.20 s of filter latency and the localization error). The two keep-out masks nest: from any
+  cell outside the core the robot turns in place clear of the controller mask (smallest gap
+  0.500 m against a 0.456 m corner radius). All three use the layout's grid (636 x 428 cells of
+  0.05 m); the planning and speed masks are in scale mode, the controller mask trinary.
+  `masks` prints one `[PASS]`/`[FAIL]` line per rule (zones, core, ramp, controller, nesting,
+  speed, files, goal poses, connectivity); `--report` adds the margins with their derivation,
+  each mask's grid and the SHA-256 of its cells (for the by-hand check H9 in S6b), and the 46
+  registry poses against the masks; `--overlay` draws the masks over the SLAM map. Inputs:
+  `zones.margins` in `layout.yaml`, `robot.yaml`, and the velocity smoother in
+  `warehouse_navigation/config/nav2_params.yaml`. Nav2 does not load the masks before S6b.
+- **How to use it:**
+
+  ```bash
+  ros2 run warehouse_layout generate                          # writes the masks with the rest
+  ros2 run warehouse_layout masks --report                    # 9 [PASS] lines, exit 0
+  ros2 run warehouse_layout masks --overlay /tmp/masks.png
+  ```
+
+- **Where it lives:** `warehouse_layout/warehouse_layout/` (`masks.py`, `mask_report.py`), the
+  files in `warehouse_navigation/masks/`; the `warehouse_layout` README's
+  [keep-out and speed masks](../src/warehouse_layout/README.md#the-keepout-and-speed-masks)
+  section explains the two masks, the margins and the rules.
 
 ### SLAM mapping (`warehouse_navigation`, slam_toolbox)
 
@@ -831,6 +872,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-11-29 | Stage 3a-docs, Phase 3a's documents: the learning report `docs/phase-reports/phase-03a-nav2-navigation.md` (14 concepts, 11 problems told as symptom, cause, fix and lesson, the measured results against the Phase 3a acceptance, nine exercises) and ADR-009, "Bring up Nav2 per robot and judge it by measured runs" (plan D6 and the robot scope of D20; P3-D1 to P3-D7, P3-D12 to P3-D16, P3-D21 to P3-D24, P3-D26 to P3-D28, P3-D30, P3-D33, P3-D34, P3-D36 and P3-D37), with its index row. The plan's §5 now holds Phase 3a as built, with its measured numbers, and Phase 3b as planned; its §2.3, §2.5, §2.6, §3, §4 and §7 follow what was built, among them that twist_mux and `diff_drive_controller` subscribe best effort. Corrections: the Phase 2 report's problem 7 and the `drive_route` README no longer explain the late first commands with reliable resends, since the controller's subscription is best effort (what held them back is not known); the `catch_all` comment in `nav2_params.yaml` says 0.870 m to the sides, as `safety_fields` derives (no value changed). AMCL's thin margin in the acceptance runs, and why `evaluate_localization` exits 1 on a benchmark bag (no IMU recorded), are written where AMCL's numbers are | Plan stage 3a-docs: each part's report and ADR are written while its work is fresh, before its review and tag. Every command of the report's "Try it yourself" was run as written on 2026-11-29, headless (`rviz:=false` added), in a clean shell: a goal reached 0.07 m from (8.2, 1.5) by ground truth; `navigate` ended with exit codes 0, 1 (208 `NO_VALID_PATH`) and 130 (Ctrl-C, `CANCELED`); a misspelt `footprint_padding` read back as `0.009999999776482582`; `mux_override` passed 3 of 3 (0.72 s, 0.54 s); three goals of the frozen set passed 6 of 6 checks (held command age at most 0.081 s); the 5 ms and 1 ms steps measured 5.000 and 1.000 ms (Gazebo 0.38 and 0.81 cores), and 4 ms was refused | done | [Phase 3a report](phase-reports/phase-03a-nav2-navigation.md), [ADR-009](decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md) |
 | 2026-12-06 | Stage 3a-close, the fixes from the review of Phase 3a. `evaluate_navigation` judges the goals against `results.json`'s `requested` count, and only in a run whose `status` is `completed`: a goal requested without an entry (never sent, or running when the run ended) counts as not succeeded, and a goal that only the bag's action status shows is listed as `#N` but not counted; without `results.json` the goals the bag saw start are counted, as before. The velocity smoother's ramp to zero is now described as it is (`nav2_params.yaml`, ADR-009, the report's concept 9, the `warehouse_navigation` and `warehouse_bringup` READMEs): in Nav2 1.3.13 its stamps run up to about 1 s ahead of the clock, so during the ramp the base's 0.15 s timeout is no backstop | The old rule counted only the goals in `results.json`, "of the goals sent": the first 36 goals of an acceptance run, marked `failed`, passed as 36 of 36, and a run stopped during goal 25 would have passed too. The three acceptance runs were complete (`completed`, 50 of 50 requested), and the new rule gives them 6 of 6 checks again. The smoother: from the second step after `velocity_timeout` on, each stamp is the previous step's time plus the whole time since the controller's last command (`velocity_smoother.cpp:318-338`), and `diff_drive_controller` accepts a stamp from the future, so if twist_mux or the collision monitor stopped forwarding during the ramp, the base would keep the last ramp command for up to about 1.25 s instead of 0.15 s. Worked out from the source, not measured. The setting stays: the default stamps bring back the stop-start driving | done | [warehouse_system_tests](../src/warehouse_system_tests/README.md#evaluate_navigation), [warehouse_navigation](../src/warehouse_navigation/README.md#from-a-goal-to-the-wheels) |
 | 2026-12-06 | Stage 3a-close, Phase 3a closed and tagged `phase-3a`. An independent review of `7da18a4..HEAD` against the Phase 3a plan in three parts (the navigation stack, the tools, the plan and the documents), each finding above low checked a second time: two medium findings, both fixed (row above) and checked again, none above low open. A clean build from a fresh clone of GitHub: 7 packages, no warnings. The demo, headless: `navigate --to pick_4_07` from the spawn (20.1 m), with a 2.5 s teleop override at 0.80 m/s on `cmd_vel_teleop` | The plan's 3a-close: done when no finding above low is open. In the demo the base's command was zero 0.021 s after the first teleop message, the robot stood 0.64 s after it (mux_override: 0.70 s), and Nav2's commands reached the base again 0.537 s after the last one (0.54 s); the goal ended SUCCEEDED after 31.1 s, 0.11 m from `pick_4_07`, no recoveries, exit code 0. Low findings left open for Phase 3b or later: `catch_all` selects only up to 1.25 m/s and 2.05 rad/s, so `teleop_twist_keyboard` raised past them is checked against the last band (S8a); the teleop window's status after Nav2's container exits and its Space key while a goal runs; `sim.launch.py`'s docstring calls `hardware:=mock` the CI mode; `nav_benchmark` drops a goal on a `RunError` and waits if the action server goes away; `navigate` keeps the previous goal's feedback; `evaluate_localization` prints only statistics after convergence; the root README's Try it command opens RViz (add `rviz:=false` when headless); the wording of `evaluate_navigation`'s line for a requested goal without an entry. The Phase 0 and Phase 1 reports and two old log rows now describe their reviews without naming the tools used | done | [Phase 3a report](phase-reports/phase-03a-nav2-navigation.md) |
+| 2026-12-06 | Stage S6a, the keep-out and speed masks (plan §3.3). `masks.py` builds three masks on the layout's own grid (`rasterize.grid()`: 636 x 428 cells of 0.05 m, south-west corner (-2.2, -2.7)): the planning mask, 100 within the 0.65 m core of each keep-out zone and 99 down to 1 over a 0.30 m ramp; the controller mask, 100 within 0.10 m; the speed mask, the limit x 100 within each speed zone's braking margin, the lower where two meet. `layout.yaml` gains `zones.margins` (localization 0.10 m, raster cell 0.05 m, ramp 0.30 m, filter latency 0.20 s); the core comes from `robot.yaml` (padded corner radius 0.456 m), and Nav2's top speed and braking from the velocity smoother's `max_velocity` and `max_decel` in `nav2_params.yaml`, read rather than copied (robot.yaml's `operating_limits` come in S7). A cell belongs to a grown zone if any part of it does, measured exactly from the cell's square to the polygon and rounded to a micrometre, instead of the plan's distance transform from cell centres. `generate` writes the six files into `warehouse_navigation/masks/` (its `Output` now holds bytes) and `--check` covers them; CMake installs the folder. Scale mode for the planning and speed masks (`occupied_thresh` 1.0, `free_thresh` 0.0: the value v is the grey 2.55 x (100 - v), rounded), trinary for the controller mask. The `masks` command checks nine rules (zones, core, ramp, controller, nesting, speed, files, goal poses, connectivity) and prints the margins, each mask's grid and cell hash, the 46 registry poses and an overlay | The planner checks only the robot's centre and the controller the padded outline, so the planning mask is grown by the turning radius and the controller mask only by the localization error, and the two must nest. Exact cell distances make the masks the same on every computer and the margins exact where a centre-based transform can be off by half a cell diagonal; reading Nav2's limits keeps one source for them. Measured: margins core 0.627 -> 0.65 m, speed 0.755 -> 0.80 m (0.3 m/s) and 0.675 -> 0.70 m (0.5 m/s); 53,700 core and 9,192 ramp cells (along a straight edge 83, 66, 50, 34, 17, 1), 36,384 controller cells, 23,802 cells at 30 and 55,040 at 50, none unknown; nesting gap 0.500 m against the 0.456 m corner radius; the staging poses 0.320 m outside the core with their goal circles 0.264 m clear of the controller mask (the plan expected 0.19-0.26 m); one free region of 149,108 cells (372.8 m²) holding all 43 goal poses. All nine rules pass. Two `generate` runs, and a write from an empty folder, gave the same bytes; the world, the registry and the inventory are unchanged. A separate decoder that follows `map_io.cpp` (float32, `std::round`) reads the files back to the report's three cell hashes and grids, and maps the 256 grey levels onto every value 0-100. The pose table agrees with the plan's `keepout_check.py` on every pose's nearest zone, distance and centre-to-core; for 25 poses whose nearest zone point is a corner the circle-to-controller value is 0.001-0.009 m smaller, because the rasterised mask reaches up to 0.158 m past a corner where the script assumes 0.15 m. The goal set's header still lists the old `layout.yaml` hash; a copy written now differs only in that line | done | [warehouse_layout](../src/warehouse_layout/README.md#the-keepout-and-speed-masks), [masks/README.md](../src/warehouse_navigation/masks/README.md) |
 
 ## Planned features
 
@@ -839,7 +881,8 @@ Short list per milestone; details and acceptance criteria are in the plan. All *
 - **M1 Core AMR (`v1.0.0`)**
   - Phase 1's demo GIF: teleop with the RViz sensor view, recorded by the maintainer (steps in
     [exercise 7 of the Phase 1 report](phase-reports/phase-01-robot-description.md#exercise-7-run-the-demo-with-windows-and-record-the-gif)).
-  - Phase 3b: keep-out and speed zones, the safety fields measured, and robot revision C.
+  - Phase 3b: the keep-out and speed filters in Nav2 (the masks exist since S6a), the safety
+    fields measured, and robot revision C.
   - Custom interfaces and a behaviour-tree task executor (Phase 4a).
   - Order manager, order generator and KPI tracking (Phase 4b).
   - Operator dashboard v1, our own Flask web app: overview, orders, live map, live updates
