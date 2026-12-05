@@ -618,14 +618,14 @@ the robot at its spawn. It does this, in order:
 | `cmd_vel_nav`, `cmd_vel_smoothed`, `cmd_vel_mux`, `cmd_vel` | The velocity chain: command age, the monitor's delay and holds. `cmd_vel_mux` is twist_mux's output, the monitor's input (stage S5) |
 | `cmd_vel_teleop` | Teleop's commands, if someone drives by hand during the run |
 | `collision_monitor_state` | The monitor's state, published when it changes |
-| `speed_limit` | The speed zones' limit (stage S6b) |
+| `speed_limit` | The speed zones' limit from the local costmap's SpeedFilter (stage S6b), sent when it changes |
 | `plan` | Nav2's paths |
 | `tf`, `tf_static` | A replay of the run |
 | `navigate_to_pose/_action/status` | When each goal ran and how it ended, in the bag itself. It is a hidden topic (a name part starts with `_`), so the recorder gets `--include-hidden-topics`; with an explicit list that adds nothing else |
 | `/rosout` | The log: the events of `evaluate_navigation` |
 
 Topics without a publisher yet (`cmd_vel_teleop` while nobody drives by hand, `speed_limit`
-before stage S6b) stay in the list: the recorder subscribes to a listed topic once it appears,
+without the zone filters of stage S6b) stay in the list: the recorder subscribes to a listed topic once it appears,
 and `nav_benchmark` names the ones without a publisher. Without scans the bag grows by about 9 MB a
 minute (the ten goals of the baseline below: 45 MB).
 
@@ -667,6 +667,7 @@ set, or `--out` exists already); 130 Ctrl-C.
 
 ```bash
 ros2 run warehouse_system_tests evaluate_navigation bags/s3b_baseline --plot /tmp/nav.png
+ros2 run warehouse_system_tests evaluate_navigation bags/s6b --allowed-failures 1   # all goals but one
 ```
 
 It reads the bag folder that `nav_benchmark` wrote, and `results.json` and `measure_load`'s summary
@@ -678,9 +679,9 @@ status topic alone, and the goal indices, poses and error codes are unknown. A g
 topic saw start that `results.json` lacks (the one that ran when `nav_benchmark` ended by an error
 or a second Ctrl-C) is added from the bag, with the result the bag shows, as information.
 
-| Metric | How it is measured | Limit (Phase 3a) |
+| Metric | How it is measured | Limit |
 |---|---|---|
-| Goals | Results per goal from `results.json`; `TIMEOUT` and `INTERRUPTED` count as not succeeded, and so does a goal requested without an entry (never sent, or running when the run ended). A goal only the bag's status topic shows is listed but not counted | `[PASS]` if at least 96 % of the goals requested (`results.json`'s `requested`) succeed, in a run that completed (its `status`); the acceptance: 48 of 50. Without `results.json`: 96 % of the goals the bag saw start |
+| Goals | Results per goal from `results.json`; `TIMEOUT` and `INTERRUPTED` count as not succeeded, and so does a goal requested without an entry (never sent, or running when the run ended). A goal only the bag's status topic shows is listed but not counted | `[PASS]` if at least 96 % of the goals requested (`results.json`'s `requested`) succeed, in a run that completed (its `status`); Phase 3a's acceptance: 48 of 50. Without `results.json`: 96 % of the goals the bag saw start. With `--allowed-failures N`: all but N of them, for the repeat rule of plan section 3.6, which allows one more failure than the baseline. Stage S6b's 20 goals run with 1 (19 of 20; 96 % of 20 would ask for all 20) |
 | Held command age (plan P3-D33) | For consecutive messages i and i+1 on `cmd_vel`: the receive time of i+1 minus the stamp of i, judged while message i is not zero. It is how old the newest command is just before the next one replaces it: the base brakes when that age passes `cmd_vel_timeout`, 0.15 s | `[PASS]` if under 0.12 s for 99.9 % and never over 0.15 s |
 | Base timeouts | `diff_drive_controller`'s `Velocity command timed out. Braking.` while the newest command on `cmd_vel` is not zero. The base also logs it once a second while it stands without commands: those are counted apart, not judged | `[PASS]` if none |
 | Real-time factor | `measure_load`'s mean | `[PASS]` if at least 0.95 |
@@ -689,10 +690,22 @@ or a second Ctrl-C) is added from the bag, with the result the bag shows, as inf
 | The monitor's delay | The receive time on `cmd_vel` minus that on the monitor's input for the same stamp (the monitor copies the header). The input is `cmd_vel_mux` since stage S5; a bag recorded before it has none, so the report measures from `cmd_vel_smoothed` and says so | Information |
 | Monitor holds | Below | Information (the stall fix is judged on it) |
 | Events from `/rosout` | Per goal: `Ignoring the received message` (a command already older than the timeout when it arrived), `Control loop missed its desired rate`, `KeepoutFilter: Pose is in keepout zone`, `Start occupied`, `Velocity is not covered by any of the velocity polygons`; and, for the stalls, the progress checker's `Failed to make progress`, the controller's `detected collision ahead` and the recoveries the behavior server ran (spin, wait). The monitor's changes to `STOP`, for an obstacle or for an `invalid source`, come from `collision_monitor_state` | Information |
-| Keepout entries and clearances | Ground-truth poses during goals at which the robot's unpadded outline overlaps a keepout zone's true polygon; the smallest clearance per zone; per goal, the smallest distance from the ground-truth centre to a planning core (the zone grown 0.65 m) | Information, "no masks loaded" (judged from stage S6b) |
-| Speed per zone | While the ground-truth centre is in a speed zone's true polygon: the largest commanded speed on `cmd_vel` (cap + 0.005 m/s allowed) and the largest ground-truth speed over 0.1 s (cap + 0.02 m/s) | Information (from S6b) |
-| `speed_limit` | Messages, and the speed zones entered | Information (from S6b) |
+| Keepout entries and clearances | Ground-truth poses during goals at which the robot's unpadded outline overlaps a keepout zone's true polygon; the smallest clearance per zone; per goal, the smallest distance from the ground-truth centre to a planning core (the zone grown by the core of the planning mask, 0.65 m) | With the zones judged (below): `[PASS]` if no pose overlaps. Otherwise information |
+| Speed per zone | While the ground-truth centre is in a speed zone's true polygon: the largest commanded speed on `cmd_vel` (cap + 0.005 m/s allowed) and the largest ground-truth speed over 0.1 s (cap + 0.02 m/s) | With the zones judged: `[PASS]` if no command and no pose goes over. Otherwise information |
+| Keepout warnings | The local costmap's `KeepoutFilter: Pose is in keepout zone`: the robot's centre stood on a lethal cell of the controller mask. Counted in and outside the goals | With the zones judged: `[PASS]` if none. Otherwise information (in the events above) |
+| `speed_limit` | Messages, and the speed zones entered | Information |
 | Load | The RTF, its worst 10 s, the cores per process group | The RTF above |
+
+**When the zones are judged.** `nav_benchmark` reads each costmap's `filters` parameter from the
+running nodes into `results.json` (stage S6b on). When the costmaps ran a filter, the three zone
+checks count, and the report's zone lines start with `judged, the costmaps ran filters (global
+keepout_filter; local keepout_filter, speed_filter)`. A run whose costmaps ran no filter, a bag
+without `results.json` and a run from before S6b keep them as information, as in Phase 3a, when
+no mask existed. The core the centre is measured to comes from `warehouse_layout`'s
+`masks.margins()`, which works it out from `layout.yaml`, `robot.yaml` and `nav2_params.yaml` as
+`generate` does (`zones.planning_margins()`): a tuned core is measured as the masks have it.
+`goal_set` keeps its own fixed 0.65 m and 0.30 m instead, so a tuned mask never changes the
+frozen goal set (plan P3-D22).
 
 `/rosout` is transient local: when the recorder subscribes, every node sends it the log lines of
 its last 10 s, all of which then carry the recorder's start as their receive time. The events are
@@ -981,6 +994,72 @@ way:
   fresh launch the next one, 5 s later, printed the 14 nodes `active [3]`. The run scripts stop
   the `ros2` daemon before each launch, and the first `ros2` command after that starts the
   daemon but looks for nodes itself, for only 0.5 s: too short for DDS discovery to name them.
+
+### Measured with the zones (stage S6b)
+
+Stage S6b turned the zones on: a keep-out filter in each costmap and the speed filter in the
+local one ([`warehouse_navigation` README](../warehouse_navigation/README.md#keep-out-and-speed-zones)).
+Goals 1-20 once more on 2026-12-06, set up as in S5: a fresh launch, the robot at its spawn,
+headless, the world file's 1 ms step, the performance power profile, on mains, nothing else
+running. Then `evaluate_navigation --allowed-failures 1`, which judged the three zone checks
+because the costmaps ran filters ([above](#evaluate_navigation)). Nothing was tuned.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | Holds: in all, the longest | End error mean / max | Cores: Gazebo / `nav2_container` / `filter_container` / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|---|
+| S5, run 2 | 20 of 20 | 447.6 s | 0.082 / 0.082 s | 1.9 s, 0.7 s | 0.066 / 0.161 m | 1.13 / 1.16 / - / 3.36 | 0.998 (0.986) |
+| S6b | 20 of 20 | 616.3 s | 0.081 / 0.082 s | 0.7 s, 0.4 s | 0.055 / 0.119 m | 1.17 / 1.23 / 0.42 / 3.98 | 0.996 (0.966) |
+
+`evaluate_navigation` printed `9 of 9 navigation checks pass`.
+
+- **Keep-out:** no pose put the robot's outline over a zone. The outline came no nearer than
+  0.87 m to the packers' walkway, 1.05 m to dock 3's bar box, and more than 1.1 m to the other
+  four zones. The centre stayed at least 0.51 m outside every planning core (goal 12, at the
+  packers' walkway; next came goal 10, 0.68 m from dock 3's core), so the masks needed no
+  tuning. The local costmap never logged `Pose is in keepout zone`.
+- **Speed:** the robot entered 6 of the 10 speed zones, 12 times in all. In each zone the largest
+  command and the largest ground-truth speed were the cap itself, 0.30 or 0.50 m/s, never more.
+  `speed_limit` carried 44 messages.
+- **Time:** the paths were as long as in S5 (316.2 m both), but the goals took 168.7 s longer.
+  The robot drove 172.5 s under a limit of 0.3 m/s and 100.1 s under 0.5 m/s, 44 % of the goal
+  time. The margins reach 0.70-0.80 m beyond the zones, so the robot is slow before it reaches a
+  zone and stays slow until its centre has left the margin. Goals 2 and 7 also stood or turned
+  in place for 17.0 s and 12.1 s, most of it at the goal (below); the other goals for 0.2-5.7 s.
+- **Load:** `filter_container` costs 0.42 cores although its servers have nothing to do once the
+  masks are out. Most likely that is the clock (not profiled): its eight nodes (six servers, the
+  lifecycle manager and the container) use sim time, so each subscribes to Gazebo's `/clock`,
+  1000 messages a second at the 1 ms step. The
+  run's total rose from 3.09-3.36 cores in S5 to 3.98 (4.53 for the whole laptop); the RTF stayed
+  at 0.996.
+
+**Open points.** None of them failed a check, and each is the owner's decision: the first touches
+Phase 3a's tuned controller, which S6b may not change, and the other two are how Nav2 1.3.13's
+filters behave.
+
+- **Turning back and forth at the goal (goals 2 and 7).** Each needed one progress-checker
+  failure and 3 recoveries. Since the stall fix, only one goal of 1-20 had needed a recovery
+  before: goal 10 in S5's run 1, after a hold ([above](#measured-with-twist_mux-stage-s5)). Goal 7 ends
+  in the staff crossing's margin. Under its 0.3 m/s limit RPP's slow-down for the goal reached
+  its floor of 0.05 m/s 0.18 m out, and the robot stopped where AMCL first put it within the goal
+  checker's 0.10 m: 0.136 m from the goal by ground truth. In S5's run 2 it came in at up to
+  0.65 m/s and stopped 0.03-0.04 m away. Goal 2, at no limit, stopped 0.152 m away (0.121 m in
+  S5). From there the Rotation Shim turned toward the goal's heading, nearly opposite to the way
+  the robot came in. The planner sends a new path every second, and each one resets the shim's
+  check of the position. With AMCL's estimate now just outside 0.10 m, the shim turned the robot
+  back to face the goal point, RPP crept 2-4 cm closer, and the turn began again. After 10 s the
+  progress checker failed the controller; after the recoveries the robot turned once and
+  arrived.
+- **A speed limit of 30 m/s for 0.1 s.** At 282.27 s, in goal 7's recoveries, `speed_limit`
+  carried `30.0`, and `0.3` again 0.1 s later; the robot stood at (17.65, 1.75) in the staff
+  crossing. Clearing the local costmap resets its SpeedFilter: it subscribes to its info topic
+  again and, until the info arrives, uses a base of 0 and a multiplier of 1, but keeps its old
+  mask (`speed_filter.cpp`). On a cell of 30 that gives 30 x 1 + 0 = 30 m/s, which RPP takes as
+  no limit. A robot driving at that moment could speed up for about 0.1 s inside the zone.
+- **Local clears time out.** In the benchmark 3 of the 4 clears of the local costmap outlasted
+  the 20 ms the tree waits (`default_server_timeout`), and 2 of 3 in the
+  [forklift goal](../warehouse_navigation/README.md#a-goal-inside-a-zone) driven after it:
+  resetting the filters creates subscriptions and a publisher again. The earlier stages' run logs hold 80 local clears and no
+  timeout. The costmap still clears, but the tree counts the clear as failed: in goal 2 it went
+  straight on to a 1.57 rad turn.
 
 ## Safety scenarios
 

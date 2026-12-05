@@ -21,15 +21,32 @@ ask them for every cell of a map (goal_set) or every ground-truth pose of a driv
 
 A polygon is a sequence of (x, y) corners, as the zones of layout.yaml are written. Inside
 means strictly inside by the even-odd rule, as geometry.point_in_polygon decides it.
+
+planning_margins() returns the planning keepout mask's core and ramp as warehouse_layout works
+them out for the masks, so the evaluation measures against the masks Nav2 loads.
 """
 
-import numpy as np
+import os
 
-# The margins round each keepout zone that Phase 3b's masks will use (plan section 3.3). The
-# planning core: padded circumscribed radius 0.456 + controller margin 0.10 + one cell
-# diagonal 0.071 = 0.627 m, rounded up to 0.65 m. Beyond it a cost ramp of 0.30 m.
-PLANNING_CORE = 0.65            # m
-PLANNING_RAMP = 0.30            # m
+from ament_index_python.packages import get_package_share_directory
+import numpy as np
+from warehouse_layout import masks
+
+
+def planning_margins(layout):
+    """
+    Return (core, ramp) of the planning keepout mask in metres: 0.65 and 0.30 today.
+
+    warehouse_layout's masks.margins() works them out from the layout's zones.margins, the
+    robot's size and Nav2's velocity smoother in warehouse_navigation's nav2_params.yaml: the
+    numbers ``generate`` makes the masks with. The core is the padded corner radius 0.456 +
+    localization 0.10 + one cell diagonal 0.071 = 0.627 m, rounded up to a whole cell. Read,
+    not copied, so a tuned core or ramp is measured as the masks have it. Raises OSError or
+    ValueError if nav2_params.yaml cannot be read.
+    """
+    path = os.path.join(get_package_share_directory(masks.PACKAGE), masks.NAV2_PARAMS)
+    found = masks.margins(layout, masks.read_nav2_limits(path))
+    return found.core, found.ramp
 
 
 def _edges(polygon):

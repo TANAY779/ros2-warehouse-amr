@@ -18,7 +18,7 @@ Evaluate a navigation benchmark from its bag: goals, command age, holds, events,
 Usage::
 
     ros2 run warehouse_system_tests evaluate_navigation BAG [--plot OUT.png]
-        [--namespace robot1]
+        [--namespace robot1] [--allowed-failures N]
 
 BAG is the folder nav_benchmark wrote: the bag, and next to it results.json and measure_load's
 load_summary.json (each used when present). Everything below is computed from the bag, in sim
@@ -60,25 +60,37 @@ which it arrived, the clock diff_drive_controller judges command age by.
    "invalid source" changes come from collision_monitor_state. /rosout is transient local: the
    recorder also gets the last 10 s of log lines from before it started, all with its start as
    receive time; events are counted per goal window, so those fall outside.
-6. **Zones**, from the zones' true polygons in layout.yaml, as information ("no masks loaded"
-   until stage S6b judges them): keepout entries (ground-truth poses, while a goal runs, at
-   which the robot's unpadded outline overlaps a keepout zone) and the smallest clearance per
-   zone; per goal the smallest distance between the ground-truth centre and a planning core
-   (the zone grown 0.65 m); per speed zone, while the ground-truth centre is inside it, the
-   largest commanded speed on cmd_vel (cap + 0.005 m/s allowed) and the largest ground-truth
-   speed over 0.1 s (cap + 0.02 m/s); and the speed_limit messages at zone entries.
+6. **Zones**, from the zones' true polygons in layout.yaml: keepout entries (ground-truth
+   poses, while a goal runs, at which the robot's unpadded outline overlaps a keepout zone) and
+   the smallest clearance per zone; per goal the smallest distance between the ground-truth
+   centre and a planning core (the zone grown by the core warehouse_layout makes the planning
+   mask with, 0.65 m today, read through zones.planning_margins()); per speed zone, while the
+   ground-truth centre is inside it, the largest commanded speed on cmd_vel (cap + 0.005 m/s
+   allowed) and the largest ground-truth speed over 0.1 s (cap + 0.02 m/s); and the speed_limit
+   messages at zone entries. They are judged when results.json shows that the costmaps ran
+   filters (nav_benchmark reads each costmap's ``filters`` from stage S6b on). Without that, as
+   in Phase 3a, before the masks existed, they are information.
 7. **Load**, from measure_load's samples: the real-time factor and the cores per group.
 
-Then a [PASS] or [FAIL] line per limit of the Phase 3a acceptance (plan section 1, 3a-runs): at
-least 96 % of the goals requested succeed (48 of 50), in a run that completed (results.json's
-``requested`` and ``status``; a goal requested without an entry in results.json counts as not
-succeeded, and without results.json the goals the bag saw start are counted); held command age
-under 0.12 s for 99.9 % and never over 0.15 s; no base timeout while the held command is not
-zero; RTF mean at least 0.95; and the run rules (no suspend, MemAvailable above 1.5 GiB, Gazebo
-statistics). Everything else is information.
+Then a [PASS] or [FAIL] line per limit of the acceptance (plan section 1, 3a-runs and S6b):
 
-Exit codes: 0 every criterion passes; 1 one fails; 2 the bag cannot be read, lacks ground truth
-or cmd_vel, results.json is malformed (or has no goal count), or the plot cannot be written.
+- at least 96 % of the goals requested succeed (48 of 50), in a run that completed
+  (results.json's ``requested`` and ``status``; a goal requested without an entry in
+  results.json counts as not succeeded, and without results.json the goals the bag saw start
+  are counted). With --allowed-failures N, all but N of them instead: the repeat rule of plan
+  section 3.6 allows one more failure than the baseline, so S6b's 20 goals run with 1 (19 of 20,
+  where 96 % would ask for all 20);
+- held command age under 0.12 s for 99.9 % and never over 0.15 s; no base timeout while the
+  held command is not zero; RTF mean at least 0.95; the run rules (no suspend, MemAvailable
+  above 1.5 GiB, Gazebo statistics);
+- with the zones judged: no keepout entry, no speed over a zone's cap (with the margins above),
+  and no "KeepoutFilter: Pose is in keepout zone" warning.
+
+Everything else is information.
+
+Exit codes: 0 every criterion passes; 1 one fails; 2 bad arguments, or the bag cannot be read,
+lacks ground truth or cmd_vel, results.json is malformed (or has no goal count), the masks'
+margins cannot be worked out (nav2_params.yaml), or the plot cannot be written.
 """
 
 import argparse
@@ -111,7 +123,7 @@ AGE_P999_LIMIT = 0.12            # s: held command age under this for 99.9 %
 AGE_MAX_LIMIT = 0.15             # s: and never over this (diff_drive_controller's timeout)
 MIN_RTF = 0.95                   # mean real-time factor
 
-# Zone checks of plan section 3.6 (information until stage S6b).
+# Zone checks of plan section 3.6 (judged when the costmaps ran filters: stage S6b on).
 COMMAND_SPEED_MARGIN = 0.005     # m/s over a zone's cap for the commanded speed
 TRUTH_SPEED_MARGIN = 0.02        # m/s over the cap for the ground-truth speed
 SPEED_WINDOW = 0.1               # s: ground-truth speed from poses this far apart
@@ -619,8 +631,9 @@ def count_events(recording, runs):
 
 @dataclass
 class ZoneReport:
-    """The zone metrics (information until stage S6b)."""
+    """The zone metrics (judged when the costmaps ran filters, see zone_filters)."""
 
+    core: float = 0.0                        # m: the planning core the centre is measured to
     entries: int = 0                         # poses overlapping a keepout zone during goals
     entry_zones: dict = field(default_factory=dict)
     clearance: dict = field(default_factory=dict)       # zone -> smallest outline clearance
@@ -629,9 +642,31 @@ class ZoneReport:
     zone_entries: int = 0                    # entries of the centre into a speed zone
 
 
+def zone_filters(results):
+    """
+    Return the filters each costmap ran, from results.json: {'global': [...], 'local': [...]}.
+
+    nav_benchmark reads each costmap's ``filters`` parameter from the running node (stage S6b
+    on); a costmap without filters has an empty list. None when that is unknown: no
+    results.json, a run from before S6b, or a costmap that did not answer.
+    """
+    if results is None:
+        return None
+    parameters = results.get('nav2_parameters') or {}
+    found = {}
+    for costmap in ('global', 'local'):
+        names = (parameters.get(f'{costmap}_costmap/{costmap}_costmap') or {}).get('filters')
+        if not isinstance(names, list):
+            return None
+        found[costmap] = [str(name) for name in names]
+    return found
+
+
 def zone_metrics(recording, runs, layout, robot):
     """Compute the zone metrics of plan section 3.6 from the zones' true polygons."""
-    report = ZoneReport()
+    # The core of the masks the costmaps load: read from the layout and nav2_params.yaml as
+    # warehouse_layout's generate works it out, so a tuned core is measured as the masks have it.
+    report = ZoneReport(core=zones.planning_margins(layout)[0])
     truth = recording.truth
     during = np.zeros(len(truth.t), dtype=bool)
     for run in runs:
@@ -658,7 +693,7 @@ def zone_metrics(recording, runs, layout, robot):
             if not mask.any():
                 break
             distance = float(zones.polygon_distance(truth.x[mask], truth.y[mask],
-                                                    zone.polygon).min()) - zones.PLANNING_CORE
+                                                    zone.polygon).min()) - report.core
             if best is None or distance < best[0]:
                 best = (distance, zone.name)
         run.core = best
@@ -731,6 +766,7 @@ class Evaluation:
     holds: list
     outside_events: dict
     zones: ZoneReport
+    filters: object              # the costmaps' filters (zone_filters), or None if unknown
     load: object                 # measure_load's summary, or None
     bands: list
     layout: object               # the warehouse layout (zones, map name)
@@ -753,7 +789,8 @@ def evaluate(path, namespace='robot1'):
         recording=recording, results=results, requested=requested, runs=runs,
         ages=held_ages(recording.commands['cmd_vel']), delay_input=delay_input,
         delays=delays, holds=holds, outside_events=outside,
-        zones=zone_metrics(recording, runs, layout, robot), load=load_numbers(folder),
+        zones=zone_metrics(recording, runs, layout, robot), filters=zone_filters(results),
+        load=load_numbers(folder),
         bands=(results or {}).get('collision_monitor_bands') or [], layout=layout)
 
 
@@ -762,18 +799,30 @@ def _criterion(rule, title, passed, summary, advice):
     return RuleResult(rule, title, () if passed else (advice,), summary)
 
 
-def goals_criterion(evaluation):
+def _needed(count, allowed_failures):
+    """Return how many of ``count`` goals must succeed: SUCCESS_SHARE, or all but N."""
+    if allowed_failures is None:
+        return math.ceil(SUCCESS_SHARE * count - 1e-9)
+    return max(count - allowed_failures, 0)
+
+
+def goals_criterion(evaluation, allowed_failures=None):
     """
     Return the RuleResult of the goals: at least SUCCESS_SHARE of those requested succeed.
 
+    With ``allowed_failures`` N, all but N of them must (the repeat rule, module docstring).
     With results.json, the goals it lists count against its ``requested``: a goal requested
     without an entry (never sent, or running when the run ended) counts as not succeeded, a goal
     only the bag's action status shows does not count, and a run whose ``status`` is not
     'completed' fails. Without results.json neither the goals requested nor the end of the run is
     known, and the goals the bag saw start are counted.
     """
-    title = (f'goals succeed: at least {100 * SUCCESS_SHARE:.0f} % of those requested, in a run '
-             'that completed (Phase 3a: 48 of 50)')
+    if allowed_failures is None:
+        title = (f'goals succeed: at least {100 * SUCCESS_SHARE:.0f} % of those requested, in a '
+                 'run that completed (Phase 3a: 48 of 50)')
+    else:
+        title = (f'goals succeed: all but at most {allowed_failures} of those requested, in a run '
+                 'that completed (--allowed-failures, the repeat rule)')
     counted = [run for run in evaluation.runs if not run.unlisted]
     succeeded = sum(run.result == 'SUCCEEDED' for run in counted)
     failed = ', '.join(f'{run.label} {run.result}' for run in counted
@@ -782,7 +831,7 @@ def goals_criterion(evaluation):
         if not counted:
             return _criterion('goals', title, False, 'no goals in the bag and no results.json',
                               'run nav_benchmark, which records the goals')
-        needed = math.ceil(SUCCESS_SHARE * len(counted) - 1e-9)
+        needed = _needed(len(counted), allowed_failures)
         return _criterion(
             'goals', title, succeeded >= needed,
             f'{succeeded} of the {len(counted)} goals the bag saw start '
@@ -790,7 +839,7 @@ def goals_criterion(evaluation):
             'the goals requested and the end of the run are unknown',
             f'not succeeded: {failed}: see the per-goal table and the holds')
     requested = max(evaluation.requested, len(counted))
-    needed = math.ceil(SUCCESS_SHARE * requested - 1e-9)
+    needed = _needed(requested, allowed_failures)
     status = evaluation.results.get('status')
     completed = status == 'completed'
     summary = (f'{succeeded} of {requested} requested ({100 * succeeded / requested:.0f} %; '
@@ -811,10 +860,62 @@ def goals_criterion(evaluation):
     return RuleResult('goals', title, tuple(violations), summary)
 
 
-def criteria(evaluation):
-    """Return one RuleResult per limit of the Phase 3a acceptance (module docstring)."""
+def zones_judged(evaluation):
+    """Return whether the zones are judged: results.json shows the costmaps ran filters."""
+    return bool(evaluation.filters) and any(evaluation.filters.values())
+
+
+def zone_criteria(evaluation):
+    """Return the RuleResults of the zones (stage S6b on); none while they are information."""
+    if not zones_judged(evaluation):
+        return []
+    found = evaluation.zones
+    near = [(value, name) for name, value in found.clearance.items() if value is not None]
+    closest = (f'; smallest outline clearance {min(near)[0]:.2f} m ({min(near)[1]})' if near
+               else f'; every zone more than {NEAR_ZONE - 0.4:g} m away')
+    entries = ', '.join(f'{name} {count}' for name, count in found.entry_zones.items())
+    results = [_criterion(
+        'keepout_entries', 'no keepout entry: the unpadded outline never overlaps a keepout '
+        'zone while a goal runs (ground truth)', found.entries == 0,
+        f'{found.entries} poses{closest}',
+        f'the outline entered {entries}: tune the planning mask, the ramp first, then the core '
+        '(layout.yaml zones.margins, then generate)')]
+
+    entered = [zone for zone in found.speeds if zone['samples']]
+    over = [zone for zone in entered if zone['command_over'] or zone['truth_over']]
+    fastest = ', '.join(f'{zone["zone"]} {zone["command_max"] or 0.0:.2f} / '
+                        f'{zone["truth_max"]:.2f}' for zone in entered)
+    results.append(_criterion(
+        'zone_speeds', f'speed zones: commanded speed at most the cap + {COMMAND_SPEED_MARGIN:g} '
+        f'm/s and ground-truth speed at most the cap + {TRUTH_SPEED_MARGIN:g} m/s while the '
+        'centre is inside', not over,
+        f'{len(entered)} of {len(found.speeds)} zones entered, {len(over)} over the cap'
+        + (f' (commanded / ground-truth max [m/s]: {fastest})' if fastest else ''),
+        'over the cap: ' + ', '.join(
+            f'{zone["zone"]} ({zone["command_over"]} commands, {zone["truth_over"]} poses)'
+            for zone in over) + ': check speed_limit reaches the controller (H9 (d), (e)) '
+        'and the speed margins (masks --report)'))
+
+    during = sum(run.events.get('keepout', 0) for run in evaluation.runs)
+    outside = evaluation.outside_events.get('keepout', 0)
+    where = ', '.join(f'{run.label} {run.events["keepout"]}' for run in evaluation.runs
+                      if run.events.get('keepout'))
+    results.append(_criterion(
+        'keepout_warnings', "no 'KeepoutFilter: Pose is in keepout zone' (the centre on a "
+        'lethal cell of the controller mask)', during + outside == 0,
+        f'{during} while goals ran{f" ({where})" if where else ""}, {outside} outside them',
+        'the robot reached the controller mask: see the keepout entries and the clearances'))
+    return results
+
+
+def criteria(evaluation, allowed_failures=None):
+    """
+    Return one RuleResult per limit of the acceptance (module docstring).
+
+    Phase 3a's limits always; the zones' too when the costmaps ran filters.
+    """
     runs = evaluation.runs
-    results = [goals_criterion(evaluation)]
+    results = [goals_criterion(evaluation, allowed_failures)]
 
     _, ages = evaluation.ages
     if len(ages) == 0:
@@ -867,6 +968,7 @@ def criteria(evaluation):
             'run_rules', 'the run counts: Gazebo statistics, no suspend, MemAvailable above '
             '1.5 GiB (measure_load)', not warnings, '; '.join(warnings) or 'yes',
             'repeat the run (plan section 3.6, run rules)'))
+    results += zone_criteria(evaluation)
     return tuple(results)
 
 
@@ -1061,8 +1163,17 @@ def _event_lines(evaluation):
 
 def _zone_lines(evaluation):
     report_ = evaluation.zones
-    lines = ['', 'Zones from the true polygons of layout.yaml: information only, no masks '
-                 'loaded (judged from stage S6b on):']
+    filters = evaluation.filters
+    if zones_judged(evaluation):
+        ran = '; '.join(f'{costmap} {", ".join(names) or "none"}'
+                        for costmap, names in filters.items())
+        state = f'judged, the costmaps ran filters ({ran})'
+    elif filters is None:
+        state = ('information only: results.json does not say which filters the costmaps ran '
+                 '(none next to the bag, or a run from before stage S6b)')
+    else:
+        state = 'information only: the costmaps ran no filters, so no masks were loaded'
+    lines = ['', f'Zones from the true polygons of layout.yaml, {state}:']
     clearances = ', '.join(f'{name} {value:.2f} m' if value is not None
                            else f'{name} > {NEAR_ZONE - 0.4:g} m'
                            for name, value in report_.clearance.items())
@@ -1074,7 +1185,7 @@ def _zone_lines(evaluation):
     if cores:
         text = ', '.join(f'{run.label} {core[0]:+.2f} ({core[1]})' for run, core in cores)
         lines.append(f'  smallest distance from the centre to a planning core '
-                     f'({zones.PLANNING_CORE:.2f} m round a zone) per goal [m]: {text}')
+                     f'({report_.core:.2f} m round a zone) per goal [m]: {text}')
     for zone in report_.speeds:
         if not zone['samples']:
             lines.append(f'  speed zone {zone["zone"]} (cap {zone["cap"]:g} m/s): not entered')
@@ -1086,7 +1197,7 @@ def _zone_lines(evaluation):
             f'{zone["truth_max"]:.2f} m/s ({zone["truth_over"]} poses over cap + '
             f'{TRUTH_SPEED_MARGIN:g})')
     limit_note = ('' if report_.speed_limit_messages
-                  else ' (no speed filter until stage S6b)')
+                  else ' (none: no speed filter ran, or no zone was entered)')
     lines.append(f'  speed_limit: {report_.speed_limit_messages} messages for '
                  f'{report_.zone_entries} zone entries{limit_note}')
     return lines
@@ -1280,14 +1391,20 @@ def main(argv=None):
     parser.add_argument('--namespace', default='robot1',
                         help='the robot namespace (default %(default)s)')
     parser.add_argument('--plot', metavar='OUT.png', help='draw the run into this PNG file')
+    parser.add_argument('--allowed-failures', type=int, metavar='N',
+                        help='pass the goals check with up to N of the goals requested not '
+                             'succeeded, instead of the 96 %% share (the repeat rule allows one '
+                             'more failure than the baseline: stage S6b runs with 1)')
     args = parser.parse_args(argv)
+    if args.allowed_failures is not None and args.allowed_failures < 0:
+        parser.error('--allowed-failures must be 0 or more')
 
     try:
         evaluation = evaluate(args.bag, args.namespace)
     except (OSError, RuntimeError, ValueError, KeyError) as error:   # BagError is a ValueError
         print(f'error: {error}', file=sys.stderr)
         return 2
-    results = criteria(evaluation)
+    results = criteria(evaluation, args.allowed_failures)
     print(report(evaluation, results))
     failed = [result for result in results if not result.passed]
     if args.plot:

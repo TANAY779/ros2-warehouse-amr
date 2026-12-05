@@ -27,6 +27,11 @@ ros2 run warehouse_layout masks --report                  # rules, margins, grid
 ros2 run warehouse_layout masks --overlay /tmp/masks.png  # the masks over the SLAM map
 ```
 
-Nothing loads the masks yet. The mask servers and the filters come in the next stage of
-Phase 3b (S6b), whose by-hand check compares each published mask's grid and the sha256 of its
-cells with what `masks --report` prints.
+`../launch/costmap_filters.launch.py` serves them: one mask server per file publishes it on a
+latched topic (`/keepout_global_filter_mask`, `/keepout_local_filter_mask`,
+`/speed_filter_mask`), and `sim.launch.py navigation:=true` starts it. Its `masks:=` argument
+takes another folder with the same three map files (default: this one, installed), and refuses
+one that lacks any of them. Check H9 in the
+[package README](../README.md#checking-nav2-by-hand) compares each published mask's grid and the
+sha256 of its cells with what `masks --report` prints. After `generate`, build again: the
+servers read the installed copies.

@@ -1,0 +1,82 @@
+# The servers of the keep-out and speed zones: three masks and their filter info, for the costmap
+# filters of every robot (plan section 3.3, stage S6b). launch/costmap_filters.launch.py loads
+# the six servers and their lifecycle manager into one process, filter_container, once for all
+# robots, in the system scope (/), like the map server.
+#
+# A costmap filter reads two topics. The filter info names the filter's type, the topic of its
+# mask, and how a mask value becomes the filter's value: value = base + multiplier x mask value.
+# The mask is an occupancy grid, served by a map server like the SLAM map. Each filter in
+# nav2_params.yaml names only its info topic (filter_info_topic); the info names the mask. Both
+# topics are reliable and transient local, as /map is: a costmap that starts later, or that was
+# reset, still gets them, once.
+#
+# Every topic here is absolute. The filters subscribe to the info topic, and to the mask topic
+# named in the info, exactly as written, and a relative name would resolve under each robot's
+# costmap node (/robot1/global_costmap/...), where nothing publishes.
+#
+# The mask files (yaml_filename) come from costmap_filters.launch.py's masks argument, by default
+# this package's masks/ folder, which `ros2 run warehouse_layout generate` writes from
+# layout.yaml. Check what the servers publish with H9 in the README's checks by hand.
+#
+# Keys start with /**/ so they match the nodes wherever the launch file puts them.
+
+# The planning keepout mask, for the KeepoutFilter of each robot's global costmap (the planner):
+# 100 (lethal) in a 0.65 m core round every keep-out zone, 99 down to 1 over a 0.30 m ramp.
+/**/keepout_global_mask_server:
+  ros__parameters:
+    topic_name: /keepout_global_filter_mask   # default map
+    frame_id: map                             # default: the masks are drawn in the map frame
+/**/keepout_global_info_server:
+  ros__parameters:
+    type: 0                                   # default: 0 is a keepout mask (1 and 2 speed, 3 binary)
+    filter_info_topic: /keepout_global_filter_info   # default costmap_filter_info
+    mask_topic: /keepout_global_filter_mask   # default filter_mask
+    # Defaults. A KeepoutFilter uses the mask values as they are and logs an error for any
+    # other base or multiplier.
+    base: 0.0
+    multiplier: 1.0
+
+# The controller keepout mask, for the KeepoutFilter of each robot's local costmap (the
+# controller's footprint check): 100 within 0.10 m of every keep-out zone.
+/**/keepout_local_mask_server:
+  ros__parameters:
+    topic_name: /keepout_local_filter_mask
+    frame_id: map
+/**/keepout_local_info_server:
+  ros__parameters:
+    type: 0
+    filter_info_topic: /keepout_local_filter_info
+    mask_topic: /keepout_local_filter_mask
+    base: 0.0
+    multiplier: 1.0
+
+# The speed mask, for the SpeedFilter of each robot's local costmap: the speed limit x 100 in
+# each speed zone grown by its braking margin (30 for the 0.3 m/s zones, 50 for the 0.5 m/s
+# pick aisles), 0 elsewhere.
+/**/speed_mask_server:
+  ros__parameters:
+    topic_name: /speed_filter_mask
+    frame_id: map
+/**/speed_info_server:
+  ros__parameters:
+    # Default 0. 2: the limit is an absolute speed in m/s (1 would be a percentage of the
+    # robot's top speed).
+    type: 2
+    filter_info_topic: /speed_filter_info
+    mask_topic: /speed_filter_mask
+    base: 0.0                                 # default
+    # Default 1.0. A mask value of 30 becomes 30 x 0.01 = 0.3 m/s; 0 means no limit. The message
+    # carries it as a 32-bit float, so it reads back as 0.009999999776482582, and the limit the
+    # SpeedFilter publishes as 0.29999999329447746.
+    multiplier: 0.01
+
+# Configures and activates the six servers, then watches them through bonds. A manager of
+# their own, not lifecycle_manager_map: a filter server that fails then never resets the map
+# server, which every robot's AMCL needs (plan section 3.3, Q3 (a)).
+/**/lifecycle_manager_filters:
+  ros__parameters:
+    node_names: [keepout_global_mask_server, keepout_global_info_server,
+                 keepout_local_mask_server, keepout_local_info_server,
+                 speed_mask_server, speed_info_server]
+    autostart: true                # configure and activate at start-up
+    bond_timeout: 4.0              # s, the default; raise to 8.0 only if bonds time out under load (risk R2-7)

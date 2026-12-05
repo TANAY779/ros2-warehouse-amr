@@ -32,7 +32,10 @@ scope (plan F5, F6). The two never run together: each publishes map -> odom.
 navigation:=true runs Nav2 for the robot, with AMCL in the same container (robot.launch.py,
 warehouse_navigation's navigation.launch.py; parameters from params_file). It implies
 localization:=amcl: this file sets it, so the map server and the map check run as for AMCL.
-It refuses localization:=slam, and robot.launch.py refuses it with hardware:=mock.
+It also starts the servers of the keep-out and speed zones in the system scope, once for all
+robots like the map server: the three masks and their filter info, which the costmap filters
+of every robot read (warehouse_navigation's costmap_filters.launch.py, plan S6b). It refuses
+localization:=slam, and robot.launch.py refuses it with hardware:=mock.
 
 RViz runs in the robot's namespace and opens rviz/robot.rviz, rviz/map.rviz with
 localization, or rviz/nav.rviz with navigation:=true.
@@ -344,6 +347,16 @@ def generate_launch_description():
         launch_arguments={'map': LaunchConfiguration('map')}.items(),
     )
 
+    # System scope too: the keep-out and speed masks and their filter info, one process for all
+    # robots, which the costmap filters of every robot's Nav2 read (navigation:=true only). After
+    # the robot, like the map server. Its masks argument keeps its default, the masks that
+    # `ros2 run warehouse_layout generate` writes into warehouse_navigation/masks.
+    costmap_filters = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([navigation_share, 'launch', 'costmap_filters.launch.py'])),
+        condition=IfCondition(LaunchConfiguration('navigation')),
+    )
+
     # RViz runs per robot. The namespace and remaps that rviz_setup pushes apply only inside
     # this group. rviz_setup is an OpaqueFunction because making the namespace absolute needs
     # its value as a string.
@@ -371,5 +384,6 @@ def generate_launch_description():
         gazebo,
         robot,
         map_server,
+        costmap_filters,
         rviz,
     ])

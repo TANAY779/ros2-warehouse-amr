@@ -2,8 +2,9 @@
 
 Localization and navigation of the warehouse AMR. Phase 1 adds the odometry EKF; Phase 2 makes
 a map of the warehouse with slam_toolbox and localizes on it with AMCL; Phase 3 adds Nav2, which
-drives the robot to a goal pose ([below](#navigation-with-nav2-phase-3)); docking follows in
-Phase 5.
+drives the robot to a goal pose ([below](#navigation-with-nav2-phase-3)), keeps it out of the
+keep-out zones and slows it down in the speed zones ([below](#keep-out-and-speed-zones)); docking
+follows in Phase 5.
 
 ## Files
 
@@ -18,8 +19,10 @@ Phase 5.
 | `launch/localization.launch.py` | Robot scope: `amcl` and `lifecycle_manager_localization`. `x`, `y`, `yaw`: AMCL's initial pose in the map frame (`robot.launch.py localization:=amcl` passes the spawn pose). `container`: empty (the default) starts both as nodes of their own; the full name of a running component container loads both into it (`navigation.launch.py` does) |
 | `launch/map_server.launch.py` | System scope: `map_server` and `lifecycle_manager_map` in `/`, serving the `map:=` file on `/map` (default `maps/warehouse.yaml`). Refuses a map file that does not exist before it starts anything |
 | `maps/` | The warehouse map AMCL uses, with a README that says how it was made ([maps/README.md](maps/README.md)) |
-| `masks/` | The keepout and speed masks of the costmap filters (Phase 3b), which `ros2 run warehouse_layout generate` writes from `layout.yaml`; do not edit them ([masks/README.md](masks/README.md)). Nothing loads them before stage S6b |
-| `config/nav2_params.yaml` | Nav2's parameters: the ten servers that `nav2_bringup`'s `navigation_launch.py` starts, and both costmaps. In Nav2's own style (plain node keys such as `controller_server:`, and `<robot_namespace>`), with the reason for every changed value next to it |
+| `masks/` | The keepout and speed masks of the costmap filters (Phase 3b), which `ros2 run warehouse_layout generate` writes from `layout.yaml`; do not edit them ([masks/README.md](masks/README.md)) |
+| `config/costmap_filters.yaml` | The parameters of the zones' servers: a mask server and a filter info server per mask, and `lifecycle_manager_filters`. Keys `/**/<name>`, so they match in the container |
+| `launch/costmap_filters.launch.py` | System scope: one process, `filter_container` (a `component_container_isolated`), with the six servers and `lifecycle_manager_filters`, serving the three masks and their filter info on latched, absolute topics. `masks`: the folder of `keepout_global.yaml`, `keepout_local.yaml` and `speed.yaml` (default `masks/`); refuses a folder that lacks one, before it starts anything. `warehouse_bringup`'s `sim.launch.py navigation:=true` includes it ([Keep-out and speed zones](#keep-out-and-speed-zones)) |
+| `config/nav2_params.yaml` | Nav2's parameters: the ten servers that `nav2_bringup`'s `navigation_launch.py` starts, and both costmaps with their zone filters. In Nav2's own style (plain node keys such as `controller_server:`, and `<robot_namespace>`), with the reason for every changed value next to it |
 | `behavior_trees/` | `navigate_to_pose.xml` and `navigate_through_poses.xml`: Nav2's two default behaviour trees without the recovery that drives the robot backwards |
 | `launch/navigation.launch.py` | Robot scope: Nav2 and AMCL in one process, `nav2_container`. Processes `params_file` (default `config/nav2_params.yaml`), starts the container with it, loads AMCL through `localization.launch.py` and the Nav2 servers through `navigation_launch.py`. `namespace`, `use_sim_time`, `x`, `y`, `yaw` as for AMCL. `robot.launch.py navigation:=true` includes it |
 
@@ -101,6 +104,7 @@ the world and with the layout, with no correction step. Make maps with robot1.
 | Scope | Nodes | When |
 |---|---|---|
 | System (`/`) | `map_server`, `lifecycle_manager_map` | `localization:=amcl` or `navigation:=true`: one map for every robot (plan D20) |
+| System (`/`) | `filter_container`: three mask servers, three filter info servers, `lifecycle_manager_filters` | `navigation:=true`: one set of zones for every robot (stage S6b, [below](#keep-out-and-speed-zones)) |
 | Robot (`/robot1`) | `slam_toolbox` | `localization:=slam` |
 | Robot (`/robot1`) | `amcl`, `lifecycle_manager_localization` | `localization:=amcl`: one AMCL per robot. With `navigation:=true` the same two run inside Nav2's container ([below](#navigation-with-nav2-phase-3)) |
 
@@ -237,9 +241,9 @@ names ground truth. Then run it and read the values back from the running node w
 `navigation:=true` in `warehouse_bringup`'s `sim.launch.py` or `robot.launch.py` adds Nav2 to
 the robot: give it a goal pose on the map, and it plans a path, follows it and stops there. Stage
 S2a of Phase 3 built this, and S2b added RViz's navigation view and the checks by hand
-([below](#checking-nav2-by-hand)). S3a added a command line for named locations, and S5
-twist_mux, through which teleop overrides Nav2 in front of the collision monitor. Later stages
-add keep-out and speed zones (S6b) and the low corner lidars (S7). Why it is built this way is
+([below](#checking-nav2-by-hand)). S3a added a command line for named locations, S5
+twist_mux, through which teleop overrides Nav2 in front of the collision monitor, and S6b the
+keep-out and speed zones ([below](#keep-out-and-speed-zones)). S7 adds the low corner lidars. Why it is built this way is
 recorded in [ADR-009](../../docs/decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md);
 the [Phase 3a report](../../docs/phase-reports/phase-03a-nav2-navigation.md) explains the concepts
 and has exercises.
@@ -256,8 +260,8 @@ the ten servers, two lifecycle managers) also means one DDS participant instead 
 | Server | What it does here |
 |---|---|
 | `bt_navigator` | Runs a behaviour tree per goal: plan, follow, recover ([below](#the-behaviour-trees)). Serves the actions `navigate_to_pose` and `navigate_through_poses` |
-| `planner_server` | Plans the path with Smac 2D on the global costmap: the map, the scan and inflation |
-| `controller_server` | Follows the path on the local costmap at 20 Hz: the Rotation Shim turns the robot in place until it faces the path, then Regulated Pure Pursuit drives |
+| `planner_server` | Plans the path with Smac 2D on the global costmap: the map, the scan, inflation and the planning keep-out mask |
+| `controller_server` | Follows the path on the local costmap at 20 Hz: the Rotation Shim turns the robot in place until it faces the path, then Regulated Pure Pursuit drives, no faster than the speed zone's limit on `speed_limit` |
 | `behavior_server` | The recoveries the trees call: a turn in place (`spin`) and a wait |
 | `velocity_smoother` | Holds the commands to the operating limits: 1.0 m/s, 1.0 rad/s, +0.5 and -1.0 m/s² |
 | `collision_monitor` | The last check before the base: stops the robot when the scan has points inside the field for the commanded speed ([below](#the-safety-fields)) |
@@ -267,7 +271,8 @@ the ten servers, two lifecycle managers) also means one DDS participant instead 
 `lifecycle_manager_localization` does the same for AMCL. Both then watch their nodes through
 bonds. If one stops answering for 4 s of wall time (a stalled process, a laptop suspend), its
 manager resets every node it manages and starts them again once they answer; a goal in progress
-fails. The map server stays in the system scope, once for all robots.
+fails. The map server and the zones' filter servers stay in the system scope, once for all
+robots.
 
 ### From a goal to the wheels
 
@@ -383,6 +388,165 @@ robot still stands at the packing counter for up to 19 s at a time. The numbers 
 after, and that open point, are in the
 [`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-after-the-stall-fix).
 
+### Keep-out and speed zones
+
+`warehouse_layout`'s `layout.yaml` names six zones the robot must never enter (the machinery,
+the forklift area, the packers' walkway and a box in front of each dock's bar, which no lidar
+sees) and ten where it must drive slowly (the staff crossing and the packing area at 0.3 m/s,
+each end of each pick aisle at 0.5 m/s). Stage S6b gives them to Nav2 as *costmap filters*. A
+filter is a costmap plugin that reads a *mask*, a grid like the map whose cell values mean
+something, and acts on the cells under it: a keep-out filter marks them lethal, a speed filter
+publishes a speed limit while the robot stands on them.
+
+| Mask | Topic | Read by | Cell values |
+|---|---|---|---|
+| planning keep-out | `/keepout_global_filter_mask` | the KeepoutFilter of the global costmap: Smac plans round it | 100 (lethal) in each zone grown 0.65 m (the core), then 99 down to 1 out to 0.95 m (the ramp) |
+| controller keep-out | `/keepout_local_filter_mask` | the KeepoutFilter of the local costmap: RPP's collision check | 100 in each zone grown 0.10 m |
+| speed | `/speed_filter_mask` | the SpeedFilter of the local costmap: `/robot1/speed_limit` | 30 in the 0.3 m/s zones grown 0.80 m, 50 in the 0.5 m/s zones grown 0.70 m |
+
+`ros2 run warehouse_layout generate` makes the masks from the layout, the robot's size and Nav2's
+top speed and braking ([masks/README.md](masks/README.md)); the
+[warehouse_layout README](../warehouse_layout/README.md#the-keepout-and-speed-masks) derives each
+margin. In short: the planner checks only the cell under the robot's centre, so its mask must be
+grown by the robot's whole turning radius (the padded corner radius 0.456 m, AMCL's 0.10 m and
+one cell's diagonal, 0.627 m, rounded up to 0.65 m). The controller checks the whole padded
+footprint, so its mask needs only the 0.10 m for AMCL. A speed zone is grown by the distance the
+robot needs to brake from 1.0 m/s to the zone's limit, plus 0.2 s of latency and 0.10 m, so it is
+slow by the time it reaches the zone itself.
+
+**How the masks reach the costmaps.** `launch/costmap_filters.launch.py` runs, per mask, a *mask
+server* (`nav2_map_server::MapServer`, the map server's own code) and a *filter info server*
+(`nav2_map_server::CostmapFilterInfoServer`). The info message tells the filter its type (0
+keep-out, 2 speed in m/s), the topic of its mask, and a `base` and `multiplier` that turn a cell
+value into a speed: limit = value x multiplier + base, so 30 x 0.01 + 0.0 = 0.3 m/s. A filter
+subscribes to its info topic, then to the mask topic the info names.
+
+- **One process, in the system scope.** The six servers and their lifecycle manager are
+  components of `/filter_container` (a `component_container_isolated`, one executor thread per
+  component, ROS 2 skill `lifecycle-components.md` §5-6): one process and one DDS participant
+  instead of seven. They run in `/`, once for every robot, like the map server.
+  `lifecycle_manager_filters` is a manager of its own, so a filter server that stops answering
+  never resets the map server, and the other way round.
+- **Latched, absolute topics.** All six topics are reliable and transient local with depth 1,
+  like `/map`: a costmap that starts later, or clears and subscribes again, still receives the
+  info and the mask once. The filter subscribes to the mask topic exactly as the info names it,
+  so every name is absolute. A relative `filter_info_topic` would resolve under the costmap node
+  (`/robot1/global_costmap/...`), where nothing publishes, and the filter would wait silently.
+- **Filters come after every layer.** The costmap runs its filters after its layers
+  (`layered_costmap.cpp`), so inflation never sees the keep-out cells and never grows them. The
+  planning mask's ramp is the zones' own inflation: Smac's `cost_travel_multiplier` makes paths
+  through it dearer, so they keep their distance from a core where there is room.
+- **`override_lethal_cost` only on the controller mask** (plan P3-D32). With it, while the
+  robot's centre stands on a lethal cell, the KeepoutFilter writes cost 252 instead of 254 over
+  the mask's cells, so RPP can finish driving out of a zone it clipped, and logs `KeepoutFilter:
+  Pose is in keepout zone, reducing cost override to navigate out.`. On the planning mask that
+  would open every zone to Smac, which takes 252 as free, so it stays off there: a robot whose
+  centre stands in a core gets `START_OCCUPIED` from the planner, and `warehouse_ops navigate`
+  says to drive it out by hand.
+- **The speed limit.** The SpeedFilter is in the local costmap only, which updates at 10 Hz (the
+  global one at 1 Hz). It publishes on `speed_limit_topic: <robot_namespace>/speed_limit`,
+  `/robot1/speed_limit`, where the controller listens (its own `speed_limit_topic: speed_limit`
+  is relative to `/robot1`); the filter's default would be under the costmap node. It publishes
+  only when the limit changes, `0.0` meaning no limit, reliable and volatile: a subscriber that
+  joins later hears nothing until the next change. RPP then drives no faster than the limit. The
+  route server's `AdjustSpeedLimit` is left out, so nothing else writes there.
+
+#### See the zones
+
+```bash
+ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
+ros2 topic echo /robot1/speed_limit                    # second terminal, before the robot moves
+ros2 run warehouse_ops navigate --pose 25.0 10.25 0    # third terminal
+```
+
+RViz shows the planning keep-out mask (purple cores, the ramp round them) and the speed mask over
+the map ([warehouse_bringup README](../warehouse_bringup/README.md#the-navigation-view-navrviz)).
+The goal lies in the corridor between the forklift area and the machinery, 1.25 m from each.
+
+Measured headless on 2026-12-06, the robot at its spawn: the goal `SUCCEEDED` after 48.6 s, a
+28.4 m path, no recovery, exit code 0. `speed_limit` printed ten messages; the first was
+
+```text
+header:
+  stamp:
+    sec: 178
+    nanosec: 278000000
+  frame_id: odom
+percentage: false
+speed_limit: 0.29999999329447746
+---
+```
+
+and, placed on the map with the run's ground truth:
+
+| Sim time [s] | `speed_limit` | Where the centre was |
+|---|---|---|
+| 178.3 | 0.29999999329447746 | (2.19, 1.66): into the packing area's margin, 0.81 m from the area, at 1.00 m/s |
+| 198.5 | 0.0 | (8.09, 2.38): out of it, after 5.9 m at 0.30 m/s |
+| 199.7, 201.5, 203.3 | 0.4999999888241291 | past the ends of pick aisles 3 and 4, 0.74-0.78 m from them |
+| 200.1, 201.9, 203.4 | 0.0 | 0.1-0.4 s later each time |
+| 206.2 | 0.29999999329447746 | (13.26, 3.21): into the staff crossing's margin at its north-west corner |
+| 208.1 | 0.0 | (13.85, 3.79): out again, at 0.30 m/s |
+
+Across the packing area the centre ran at y 1.85-2.0, 0.25-0.4 m north of the area's edge (the
+first plans went through the area at y 1.1, and the replans moved north), so the robot drove the
+whole 5.9 m at 0.3 m/s in the area's margin without its centre entering the area itself. It
+only cut the staff crossing's corner. The aisle-end margins lasted 0.1-0.4 s, too short to slow down
+before leaving them, and the centre came no nearer than 0.74 m to those zones (their margin is
+0.70 m; a cell counts as inside if any part of it is). Then the detour: the straight line from
+the aisle ends to the goal crosses the forklift area, so Smac's path bent north of it and passed
+the area with the centre 0.96 m away (just outside the 0.95 m ramp) and the outline 0.72 m.
+
+#### A goal inside a zone
+
+```bash
+ros2 run warehouse_ops navigate --pose 25.0 6.5 0    # the robot still at the goal above
+```
+
+(25.0, 6.5) is the middle of the forklift area (x 21.5-28.5, y 4.0-9.0). Nav2 must refuse it,
+and the robot must not move toward it. Measured headless on 2026-12-06, with the robot at
+(24.99, 10.20) after the goal above (in the launch of the benchmark of the
+[`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b)):
+
+```text
+pose (25, 6.5, 0): FAILED after 23.9 s, error code 208 NO_VALID_PATH (planner), no error message
+```
+
+and exit code 1. The command took 28.8 s in all, with its check that Nav2 is ready. A recording
+of the goal shows what happened:
+
+- **The plan.** Smac failed the first plan 0.08 s after the goal arrived: `GridBased plugin failed
+  to plan from (24.99, 10.21) to (25.00, 6.50): "no valid path found"`. It does not reject a
+  lethal goal at once: it checks the goal's cell only when its `tolerance` is 0 (`a_star.cpp`
+  in Nav2 1.3.13), and ours is 0.125 m. So it searches for a path that ends within 0.125 m of
+  the goal. Every cell that near is lethal (the zone grown 0.65 m), so the search fails.
+- **The recoveries.** They ran for 23.8 s, six rounds of the [turns](#the-behaviour-trees).
+  After each round the planner tried again and failed, 14 failed plans in all. The rounds were:
+  clear (it timed out, so the round went on to a turn), wait 5 s, clear, turn, wait 5 s, and clear
+  (timed out, then a turn). Each turn was 1.57 rad and took about 1.9 s. Clearing cannot help
+  here, because the filter puts the zone back from its mask. `navigate` counted 16 recoveries:
+  8 clears of the global costmap (one before each retry of a failed plan, one in a round), 3 of
+  the local one, 3 turns and 2 waits.
+- **The robot.** Its ground truth stayed at (24.985, 10.201) to the millimetre. It only turned in
+  place (`cmd_vel`'s linear speed 0.000 m/s throughout, its turn rate up to 1.0 rad/s). Its
+  outline came no nearer than 0.80 m to the forklift area (its centre 1.20 m) and 0.90 m to the
+  machinery.
+
+So a goal inside a keep-out zone fails, but only after about 24 s. Nothing in the tree knows that
+such a goal can never be reached. A failed plan starts the recoveries meant for a costmap with old
+obstacles in it, and the goal fails only when they run out. `navigate` sends a pose as it is
+given; it does not check it against the zones.
+
+Twice the tree logged `Node timed out while executing service call to
+local_costmap/clear_entirely_local_costmap.`. Clearing the local costmap now also resets its two
+filters: they subscribe again, and the SpeedFilter makes its speed-limit publisher again. That
+took longer than the 20 ms the tree waits for a costmap service (`default_server_timeout: 20`).
+The costmap still cleared (its log shows the filters subscribing again), but the tree counted the
+clear as failed. Before stage S6b, none of the 80 local clears in the earlier stages' run logs
+timed out. This is an open point, with the speed limit that such a reset can briefly
+publish (the
+[`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b)).
+
 ### See it
 
 ```bash
@@ -392,15 +556,15 @@ ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz
 In a second terminal set up like the first:
 
 ```bash
-ros2 lifecycle get   # 14 lines ending in active [3]: map_server, amcl, the ten servers, both costmaps
+ros2 lifecycle get   # 20 lines ending in active [3]: the zones' six servers, map_server, amcl, the ten servers, both costmaps
 ros2 action send_goal /robot1/navigate_to_pose nav2_msgs/action/NavigateToPose \
   "{pose: {header: {frame_id: map}, pose: {position: {x: 8.2, y: 1.5}, orientation: {w: 1.0}}}}"
 ros2 topic echo --once /robot1/ground_truth/odom --field pose.pose.position   # about x 8.2, y 1.5
 ```
 
 `send_goal` prints `Goal finished with status: SUCCEEDED`; Ctrl-C on it cancels the goal. RViz
-opens `nav.rviz`, the navigation view: the map, both costmaps, the path, the footprint and the
-active safety field. Its "2D Goal Pose" tool sends a goal too: click on the map and drag to
+opens `nav.rviz`, the navigation view: the map, the zones' masks, both costmaps, the path, the
+footprint and the active safety field. Its "2D Goal Pose" tool sends a goal too: click on the map and drag to
 set the heading
 ([warehouse_bringup README](../warehouse_bringup/README.md#the-navigation-view-navrviz)).
 
@@ -423,12 +587,13 @@ after 10 s without 0.5 m of progress
 Nav2 does not warn about a parameter it does not know, and a section that misses its node
 leaves the node on its defaults. Nothing checks the configuration automatically (plan Q4 (c),
 [ADR-008](../../docs/decisions/ADR-008-develop-on-main-without-automated-tests.md)), so read the
-running system back instead of the file. The checks H1-H8 below do that with standard `ros2`
+running system back instead of the file. The checks H1-H9 below do that with standard `ros2`
 commands. Run them after changing `config/nav2_params.yaml`, `launch/navigation.launch.py`,
-`warehouse_bringup`'s `config/twist_mux.yaml` or `robot.launch.py`, or the outline in
-`warehouse_description`'s `robot.yaml`; each stage of Phase 3 names the checks it runs. Later
-stages extend the list: H9, the zone filters and their masks (S6b); H10, the safety fields the
-collision monitor runs (S8a). S7 adds the corner lidars to H4 and H7.
+`config/costmap_filters.yaml` or `launch/costmap_filters.launch.py`, `warehouse_bringup`'s
+`config/twist_mux.yaml` or `robot.launch.py`, the outline in `warehouse_description`'s
+`robot.yaml`, or the zones (`generate`); each stage of Phase 3 names the checks it runs. Later
+stages extend the list: H10, the safety fields the collision monitor runs (S8a). S7 adds the
+corner lidars to H4 and H7.
 
 How to run them:
 
@@ -438,9 +603,9 @@ How to run them:
    `ROS_DOMAIN_ID`) and wait until H1 shows every node `active [3]`.
 3. Leave the robot standing while the checks run: no goal, no teleop. Each `ros2` command joins
    DDS as a new participant, and a joining participant can pause the wheel odometry for a moment
-   (Phase 2 report, problem 6). H1-H8 are about 85 commands.
+   (Phase 2 report, problem 6). H1-H9 are about 100 commands.
 4. Run no recorder, no RViz and no teleop window during the checks: they add subscribers and
-   publishers, which H4, H3 and H8 count.
+   publishers, which H3, H4, H8 and H9 count.
 5. Define these two first, in the same terminal:
 
    ```bash
@@ -449,7 +614,7 @@ How to run them:
    ```
 
    `P <node> <name>...` prints each parameter's name and its value. `Q` is for the latched
-   topics of H9 (stage S6b), used unquoted: `$Q`.
+   topics of H9, used unquoted: `$Q`.
 
 A check passes when its output shows the stated values. `ros2 param get` names the type, for
 example `Double values are: [1.0, 0.0, 1.0]`.
@@ -461,9 +626,14 @@ from one participant:
 ros2 lifecycle get
 ```
 
-It prints these 14 lines (S6b adds the six filter servers):
+It prints these 20 lines: the six servers of the zones (stage S6b), the map server, AMCL, the
+ten Nav2 servers and the two costmaps.
 
 ```text
+/keepout_global_info_server: active [3]
+/keepout_global_mask_server: active [3]
+/keepout_local_info_server: active [3]
+/keepout_local_mask_server: active [3]
 /map_server: active [3]
 /robot1/amcl: active [3]
 /robot1/behavior_server: active [3]
@@ -478,6 +648,8 @@ It prints these 14 lines (S6b adds the six filter servers):
 /robot1/smoother_server: active [3]
 /robot1/velocity_smoother: active [3]
 /robot1/waypoint_follower: active [3]
+/speed_info_server: active [3]
+/speed_mask_server: active [3]
 ```
 
 Within about 20 s of the launch; until then some say `unconfigured [1]` or `inactive [2]`. A
@@ -587,7 +759,8 @@ The values of `config/nav2_params.yaml`, in the order asked:
 - behavior server: `20.0`, `['spin', 'wait']`
 - each costmap: `0.7`, `3.0`
 - route server: `['ReroutingService']`. Its default list also has `AdjustSpeedLimit`, which
-  would publish on `speed_limit` next to the speed zones (S6b).
+  would publish on `speed_limit` next to the SpeedFilter of the speed zones; H9 (d) counts one
+  publisher.
 - collision monitor: `0.2`, `0.5`, `True`, `1.0`, `cmd_vel_mux` (twist_mux's output since S5;
   `cmd_vel_smoothed`, the velocity smoother's, would bypass twist_mux and leave teleop unchecked)
 
@@ -666,6 +839,102 @@ key must match `/robot1/twist_mux`, as `/**/twist_mux` does): twist_mux then has
 nothing reaches the base. `use_sim_time` `False` in Gazebo means the timeouts run on the wall
 clock.
 
+**H9. The zone filters and their masks** (stage S6b). Five parts: the filter info, the masks,
+the costmaps' filters, who talks on `speed_limit`, and what it says during a drive.
+
+(a) The three filter info messages, from the info servers:
+
+```bash
+for f in keepout_global keepout_local speed; do ros2 topic echo --once $Q /${f}_filter_info; done
+```
+
+Three messages, with `type` 0, 0 and 2 (0 is keep-out, 2 a speed limit in m/s),
+`filter_mask_topic` `/keepout_global_filter_mask`, `/keepout_local_filter_mask` and
+`/speed_filter_mask`, `base` 0.0 each, and `multiplier` 1.0, 1.0 and 0.009999999776482582. The
+last is 0.01 as a float32, the message's type for it. The speed one:
+
+```text
+header:
+  stamp:
+    sec: 0
+    nanosec: 0
+  frame_id: ''
+type: 2
+filter_mask_topic: /speed_filter_mask
+base: 0.0
+multiplier: 0.009999999776482582
+---
+```
+
+`$Q` asks for the publishers' QoS. An info server sends its message once, when it activates, and
+only a transient local subscription still gets it later. Without `$Q`, `ros2 topic echo` copies
+the publisher's QoS if it has discovered the publisher already; if not, it subscribes volatile
+and waits forever.
+
+(b) Each mask's grid, and a hash of every one of its cells:
+
+```bash
+for M in /keepout_global_filter_mask /keepout_local_filter_mask /speed_filter_mask; do ros2 topic echo --once --field info $Q $M; ros2 topic echo --once --field data $Q $M | grep -oE -- '-?[0-9]+' | sha256sum; done
+```
+
+Each `info` shows `resolution: 0.05000000074505806`, `width: 636`, `height: 428` and the origin
+`x: -2.2`, `y: -2.7`, `z: 0.0`. Then come the three hashes:
+
+```text
+810b95aad433faa95cc013bc85166a8c5870e62cb334a94ee1e2f59076ff3dad  -
+d55f7111a4b2a3b43fbd7aaed50f040e673cea03f8692c0a0020634580b60a8e  -
+480cfe1a06faa30df43f212621442732352f977e55f6fd309232c36dec3bc5bf  -
+```
+
+Compare them with `ros2 run warehouse_layout masks --report`, run from the workspace root: its
+`grid:` line and its `cells sha256` line for `keepout_global`, `keepout_local` and `speed`. They
+must be equal. `--field data` prints the cell array whole (`array('b', [0, 0, ...])`, 272,208
+values), and `grep` turns it into one number per line, the text `masks --report` hashes. Equal
+hashes mean that every cell the costmaps receive holds the value `generate` meant: the ramp's
+values 1-99 and the speeds 30 and 50 survived the PGM files' scale encoding and the map server.
+A different hash: the installed masks are older than the source (build again after `generate`),
+or the launch's `masks:=` points at other files.
+
+(c) The filters the two costmaps run:
+
+```bash
+P /robot1/global_costmap/global_costmap filters keepout_filter.filter_info_topic keepout_filter.override_lethal_cost
+P /robot1/local_costmap/local_costmap filters keepout_filter.filter_info_topic keepout_filter.override_lethal_cost speed_filter.filter_info_topic speed_filter.speed_limit_topic
+```
+
+```text
+filters: String values are: ['keepout_filter']
+keepout_filter.filter_info_topic: String value is: /keepout_global_filter_info
+keepout_filter.override_lethal_cost: Boolean value is: False
+filters: String values are: ['keepout_filter', 'speed_filter']
+keepout_filter.filter_info_topic: String value is: /keepout_local_filter_info
+keepout_filter.override_lethal_cost: Boolean value is: True
+speed_filter.filter_info_topic: String value is: /speed_filter_info
+speed_filter.speed_limit_topic: String value is: /robot1/speed_limit
+```
+
+`String values are: []` for `filters` means the costmap runs without zones: its section in
+`config/nav2_params.yaml` lost its `filters` line. `Parameter not set` for a filter's key means
+that filter is not in the costmap's list. `speed_limit` without `/robot1/` would be relative to
+the costmap node, `/robot1/local_costmap/speed_limit`, where the controller does not listen.
+
+(d) Who talks on `speed_limit`:
+
+```bash
+ros2 topic info -v /robot1/speed_limit
+```
+
+`Publisher count: 1`, the node `local_costmap` in the namespace `/robot1/local_costmap` (the
+SpeedFilter runs inside the local costmap), and `Subscription count: 1`, `controller_server` in
+`/robot1`, both `RELIABLE` and `VOLATILE`. A recorder, `ros2 topic echo` and RViz each add a
+subscription; a second publisher would be the route server's `AdjustSpeedLimit` (H5).
+
+(e) What it says during a drive: start `ros2 topic echo /robot1/speed_limit` before the robot
+moves, then drive through a slow zone, as in [See the zones](#see-the-zones). Each message has
+`percentage: false` and `speed_limit` 0.29999999329447746 or 0.4999999888241291 when the robot
+enters a zone's margin, and 0.0 (no limit) when it leaves. They are 30 and 50 times the float32
+multiplier of (a).
+
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
 local costmap section misspells `footprint_padding` (`params_file:=` the copy), H2 printed
@@ -679,7 +948,11 @@ values above, H5 with `cmd_vel_mux` as the monitor's input; with `localization:=
 navigation, H8 printed the chain without Nav2 described under H8. In stage 3a-runs, the same
 day, H2-H8 printed the values above on two fresh launches, once after a navigation goal and once
 with the robot at its spawn. On each, the first H1 ran with no daemon running yet and printed
-nothing; on the second launch the next H1, 5 s later, printed the 14 lines.
+nothing; on the second launch the next H1, 5 s later, printed the 14 lines. On 2026-12-06
+(stage S6b), on a fresh launch with the robot at its spawn and nothing else running, H1 printed
+the 20 lines at its first try, 17 s after the launch started, and H9 (a)-(d) printed the values
+above; the three hashes equal `masks --report`'s, whose 9 mask rules all pass. H9 (e) then ran
+with the drive of [See the zones](#see-the-zones) and printed the values listed there.
 
 ### Things that look wrong but are not
 
@@ -689,6 +962,19 @@ nothing; on the second launch the next H1, 5 s later, printed the 14 lines.
   move.
 - At start-up the costmaps log `Timed out waiting for transform from base_footprint to odom` (or
   `to map`) a few times, until the EKF and AMCL publish their transforms.
+- Right after that the local costmap logs `CostmapFilter: failed to get costmap frame (odom)
+  transformation to mask frame (map) with error: Lookup would require extrapolation into the
+  past` for about half a second of sim time (6 times on 2026-12-06). The masks are in `map`, the
+  local costmap in `odom`, and AMCL publishes its first `map -> odom` at 2 s of sim time. It
+  stops by itself.
+- After every clear of a costmap (a recovery), each of its filters warns `New filter mask arrived
+  from /keepout_global_filter_mask topic. Updating old filter mask.` (or its own mask topic). The
+  clear resets the filters, which subscribe again and receive the latched mask once more; they
+  warn because they still hold the old one. The mask is the same.
+- `ros2 topic echo /robot1/speed_limit` prints nothing while the robot stands, even inside a
+  zone: the SpeedFilter publishes only when the limit changes, and a subscriber that joins later
+  does not get the last message. It prints 0.29999999329447746 and 0.4999999888241291 rather
+  than 0.3 and 0.5: the multiplier 0.01 travels as a float32 (H9 (a)).
 - `docking_server` warns `Dock database filepath nor dock parameters set`: there are no docks
   until Phase 5.
 - At the first goal `controller_server` warns `No goal checker was specified in parameter
@@ -721,7 +1007,8 @@ ros2 lifecycle get /robot1/amcl                    # active
 ros2 topic info -v /robot1/tf                      # publishers include amcl
 ros2 run tf2_ros tf2_echo map base_footprint --ros-args -r /tf:=/robot1/tf -r /tf_static:=/robot1/tf_static
 
-# Navigate with Nav2 (AMCL runs inside Nav2's container); a goal: see "See it" above
+# Navigate with Nav2 (AMCL runs inside Nav2's container, the zones' servers in filter_container);
+# a goal: see "See it" and "See the zones" above
 ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
 ```
 

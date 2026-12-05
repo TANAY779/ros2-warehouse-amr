@@ -37,9 +37,9 @@ launch, with the robot at its spawn) it does this, in order:
    robot's namespace and /rosout, plus the navigate_to_pose action's status, a hidden topic
    (``--include-hidden-topics``), so that the bag itself holds when each goal ran and how it
    ended. Topics without a publisher yet (cmd_vel_teleop until someone drives by hand,
-   speed_limit before stage S6b) stay in the list: the recorder subscribes once they appear. It
-   waits until the recorder has subscribed to every listed topic that has a publisher, then
-   DISCOVERY_SETTLE seconds more.
+   speed_limit without the zone filters of stage S6b) stay in the list: the recorder subscribes
+   once they appear. It waits until the recorder has subscribed to every listed topic that has
+   a publisher, then DISCOVERY_SETTLE seconds more.
 4. **Starts measure_load** (``--duration 0 --out DIR``), which samples CPU, memory and
    Gazebo's real-time factor every 2 s until it is stopped.
 5. **Sends goals K to K+N-1** of the goal set, one NavigateToPose goal at a time, each once the
@@ -189,6 +189,11 @@ PARAMETERS = {
                           'progress_checker.movement_time_allowance',
                           'goal_checker.xy_goal_tolerance', 'goal_checker.yaw_goal_tolerance',
                           'FollowPath.desired_linear_vel'),
+    # The zone filters (stage S6b): evaluate_navigation judges the zones only for a run whose
+    # costmaps ran filters. Only 'filters', which every costmap declares (empty without
+    # filters): get_parameters answers nothing at all if one name asked for is not declared.
+    'global_costmap/global_costmap': ('filters',),
+    'local_costmap/local_costmap': ('filters',),
 }
 BAND_LIMITS = ('linear_min', 'linear_max', 'theta_min', 'theta_max')
 

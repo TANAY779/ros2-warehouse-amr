@@ -43,6 +43,77 @@ Visualization Manager:
         Value: /map_updates
       Use Timestamp: false
       Value: true
+    # The keep-out and speed masks, from the filter servers in the system scope: absolute and
+    # transient local like the map. The costmap colour scheme draws 0 (no zone) transparent,
+    # 100 (lethal) purple, 99 cyan, and 1-98 from blue (1) to red (98): the planning mask's
+    # ramp, and the speed mask's 30 (0.3 m/s) and 50 (0.5 m/s). The controller mask, 0.10 m
+    # round each zone, hides under the planning mask's core, so it starts switched off.
+    - Alpha: 0.3
+      Binary representation: false
+      Binary threshold: 100
+      Class: rviz_default_plugins/Map
+      Color Scheme: costmap
+      Draw Behind: false
+      Enabled: true
+      Name: Planning keepout mask (/keepout_global_filter_mask)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /keepout_global_filter_mask
+      Update Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /keepout_global_filter_mask_updates
+      Use Timestamp: false
+      Value: true
+    - Alpha: 0.3
+      Binary representation: false
+      Binary threshold: 100
+      Class: rviz_default_plugins/Map
+      Color Scheme: costmap
+      Draw Behind: false
+      Enabled: true
+      Name: Speed mask (/speed_filter_mask)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /speed_filter_mask
+      Update Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /speed_filter_mask_updates
+      Use Timestamp: false
+      Value: true
+    - Alpha: 0.5
+      Binary representation: false
+      Binary threshold: 100
+      Class: rviz_default_plugins/Map
+      Color Scheme: costmap
+      Draw Behind: false
+      Enabled: false
+      Name: Controller keepout mask (/keepout_local_filter_mask)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /keepout_local_filter_mask
+      Update Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /keepout_local_filter_mask_updates
+      Use Timestamp: false
+      Value: false
     # The other topic names are relative: RViz runs in the robot namespace (sim.launch.py), so
     # global_costmap/costmap resolves to /robot1/global_costmap/costmap. The costmaps are
     # transient local, like the map.

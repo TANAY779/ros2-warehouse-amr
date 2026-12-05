@@ -23,11 +23,15 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 ## At a glance
 
 - **Current phase (as of 2026-12-06):** Phase 3a (Nav2 navigation) is **done** (tag `phase-3a`),
-  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first stage,
-  S6a, the keep-out and speed masks, is done. `generate` now also writes the three masks of
-  Nav2's costmap filters from the layout's zones, and the new `masks` command checks them against
-  nine rules, all of which pass (log, 2026-12-06, stage S6a). Next is S6b, which loads the masks
-  into Nav2's keepout and speed filters. Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
+  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first two
+  stages are done. S6a: `generate` now also writes the three masks of Nav2's costmap filters from
+  the layout's zones, and the new `masks` command checks them against nine rules, all of which
+  pass (log, 2026-12-06, stage S6a). S6b: Nav2 loads the masks. A keep-out filter in each costmap
+  keeps the planner's paths and the controller out of the six keep-out zones, and a speed filter
+  caps the robot at 0.3 or 0.5 m/s in the ten speed zones. In goals 1-20 every goal succeeded and
+  the robot never entered a keep-out zone nor went over a cap, and a goal inside the forklift
+  area fails without the robot moving toward it (log, 2026-12-06, stage S6b). Next is S7, robot
+  revision C: two low corner lidars and test bodies for the safety scenarios. Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
   laptop (`measure_load`, Gazebo without its window, the physics step as a launch argument, and
   odometry checks from a bag); S2a, Nav2 in the robot scope (`navigation:=true`: Nav2 and
   AMCL in one container drive the robot to a goal pose); S2b, RViz's navigation view, the
@@ -90,7 +94,8 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   bag, measure what a run costs the laptop and how fast Gazebo runs, drive a frozen set of goal
   poses with Nav2 and judge the run from its bag, and override a goal by teleop and judge the stop
   and the hand-back to Nav2. The layout also gives the keep-out and speed masks of Nav2's costmap
-  filters, checked by `masks` (Nav2 does not load them yet). Gazebo runs with or without its
+  filters, checked by `masks`; with `navigation:=true` Nav2 plans round the keep-out zones and
+  slows down to 0.3 or 0.5 m/s in the speed zones. Gazebo runs with or without its
   window, and with a 1, 2 or 5 ms
   physics step for one launch. Measured in Gazebo: sensor rates 10 / 100 / 50 Hz, 0 scanner
   self-hits, wheel odometry within 0.01 % of ground truth over 10 m, EKF within 0.09-0.42 %; the
@@ -114,7 +119,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 | M1 Core AMR (`v1.0.0`) | 1 | Robot description, ros2_control drive, lidar + IMU, EKF, first drive in Gazebo | **done**, merged 2026-11-05 ([report](phase-reports/phase-01-robot-description.md)); tag `phase-1` on 14cb789, the merge of pull request #2; demo GIF pending |
 | | 2 | Warehouse world generated from a layout file, mapping, localization | **done** 2026-11-08 ([report](phase-reports/phase-02-warehouse-world.md)); tag `phase-2` on 7da18a4 |
 | | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **done** (2026-11-13 to 2026-12-06, tag `phase-3a`): stages S0-S5 (with the stall fix between S3b and S4), the acceptance runs (3a-runs, acceptance met), the documents (3a-docs: [report](phase-reports/phase-03a-nav2-navigation.md), ADR-009) and the review, build and demo (3a-close) |
-| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks, done (2026-12-06); next S6b, the costmap filters |
+| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks, and S6b, the costmap filters, done (2026-12-06); next S7, robot revision C (the corner lidars) and test bodies |
 | | 4a | Interfaces + behaviour-tree task executor | planned |
 | | 4b | Order manager, order generator, KPIs | planned |
 | | 4c | Operator dashboard v1 (Flask): overview, orders, live map, live updates | planned |
@@ -315,10 +320,11 @@ has a `wh_shell` function for that).
   0.05 m); the planning and speed masks are in scale mode, the controller mask trinary.
   `masks` prints one `[PASS]`/`[FAIL]` line per rule (zones, core, ramp, controller, nesting,
   speed, files, goal poses, connectivity); `--report` adds the margins with their derivation,
-  each mask's grid and the SHA-256 of its cells (for the by-hand check H9 in S6b), and the 46
-  registry poses against the masks; `--overlay` draws the masks over the SLAM map. Inputs:
-  `zones.margins` in `layout.yaml`, `robot.yaml`, and the velocity smoother in
-  `warehouse_navigation/config/nav2_params.yaml`. Nav2 does not load the masks before S6b.
+  each mask's grid and the SHA-256 of its cells (which the by-hand check H9 compares with the
+  published masks), and the 46 registry poses against the masks; `--overlay` draws the masks
+  over the SLAM map. Inputs: `zones.margins` in `layout.yaml`, `robot.yaml`, and the velocity
+  smoother in `warehouse_navigation/config/nav2_params.yaml`. Since S6b Nav2's costmap filters
+  load them ([below](#keep-out-and-speed-zones-in-nav2-warehouse_navigation-since-2026-12-06)).
 - **How to use it:**
 
   ```bash
@@ -397,7 +403,8 @@ has a `wh_shell` function for that).
   on the map and it plans a path, follows it and stops there. Stages S2a and S2b of Phase 3a;
   S3a added a command line for named locations ([below](#navigation-command-line-warehouse_ops-since-2026-11-16)),
   S5 twist_mux in front of the collision monitor ([below](#command-arbitration-twist_mux-and-the-manual-mode-since-2026-11-29)),
-  and later stages add zones and the corner lidars.
+  S6b the keep-out and speed zones ([below](#keep-out-and-speed-zones-in-nav2-warehouse_navigation-since-2026-12-06)),
+  and S7 adds the corner lidars.
 - **What it does:** `navigation:=true` starts one process per robot, `/robot1/nav2_container`
   (a `component_container_isolated`), and loads into it AMCL and its lifecycle manager (from
   `localization.launch.py`, whose new `container` argument makes them components) and the ten
@@ -453,6 +460,60 @@ has a `wh_shell` function for that).
   [ADR-009](decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md); the
   concepts, the problems and exercises: the
   [Phase 3a report](phase-reports/phase-03a-nav2-navigation.md).
+
+### Keep-out and speed zones in Nav2 (`warehouse_navigation`, since 2026-12-06)
+
+- **What it is:** Nav2's costmap filters, which read the masks of S6a
+  ([above](#keep-out-and-speed-masks-warehouse_layout-since-2026-12-06)), keep the robot out of
+  the six keep-out zones and slow in the ten speed zones (plan §3.3, stage S6b of Phase 3b).
+- **What it does:** with `navigation:=true`, `costmap_filters.launch.py` starts
+  `/filter_container` (a `component_container_isolated`) in the system scope. In it run a mask
+  server and a filter info server for each mask, six servers with a lifecycle manager of their
+  own, all on latched, absolute topics such as `/keepout_global_filter_mask`. The global
+  costmap's KeepoutFilter reads the planning mask, so Smac plans round each zone's 0.65 m core
+  and keeps off its ramp where there is room. The local costmap's KeepoutFilter reads the
+  controller mask (each zone grown 0.10 m) for RPP's footprint check; its `override_lethal_cost`
+  lets the robot drive out of a zone it clipped. The local costmap's SpeedFilter publishes the
+  limit on `/robot1/speed_limit` (0.3 or 0.5 m/s, 0.0 for none), and RPP drives no faster. The
+  launch's `masks` argument serves another folder of masks. Measured headless on 2026-12-06:
+  - **Checks by hand:** H1 printed the 20 lifecycle nodes active 17 s after the launch. H9
+    printed the info messages (types 0, 0 and 2; multipliers 1.0, 1.0 and 0.01, which prints as
+    0.009999999776482582), the three grids, whose cell hashes equal `masks --report`'s, the
+    filters' parameters, and one publisher and one subscriber on `/robot1/speed_limit`.
+  - **A goal past the forklift area**, (25.0, 10.25): `SUCCEEDED` in 48.6 s. `speed_limit`
+    printed 0.3 for the packing area and the staff crossing, 0.5 three times at the ends of pick
+    aisles 3 and 4, and 0.0 after each. The path bent round the forklift area, the outline
+    0.72 m from it.
+  - **Goals 1-20:** 20 of 20, and 9 of 9 checks with the zones judged. There was no keepout entry
+    (the outline at least 0.87 m from a zone, the centre at least 0.51 m outside every core), no
+    speed over the cap in the 6 speed zones entered, and no `Pose is in keepout zone`. The goals
+    took 616.3 s against 447.6 s in S5 over the same 316.2 m, 44 % of it under a limit.
+    `filter_container` used 0.42 cores, the run 3.98.
+  - **A goal inside the forklift area**, (25.0, 6.5): `FAILED` with 208 `NO_VALID_PATH` and exit
+    code 1 after 23.9 s, 23.8 s of it recoveries. The robot only turned in place, its outline at
+    least 0.80 m from the area.
+
+  Open, for the owner to decide: twice the robot turned back and forth at a goal it had come to
+  slowly, until the progress checker failed (goals 2 and 7). A clear of the local costmap can
+  publish a limit of 30 m/s for 0.1 s, and it outlasts the tree's 20 ms service timeout
+  ([measured](../src/warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b)).
+- **How to use it:**
+
+  ```bash
+  ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
+  ros2 topic echo /robot1/speed_limit                    # second terminal, before the robot moves
+  ros2 run warehouse_ops navigate --pose 25.0 10.25 0    # past the forklift area: 0.3, 0.0, ...
+  ros2 run warehouse_ops navigate --pose 25.0 6.5 0      # inside it: FAILED, 208 NO_VALID_PATH
+  ```
+
+  RViz's navigation view draws the planning keep-out mask and the speed mask over the map. H9
+  in the README checks the servers, the masks and the filters' parameters on the running nodes.
+- **Where it lives:** `warehouse_navigation/` (`config/costmap_filters.yaml`,
+  `launch/costmap_filters.launch.py`, the costmaps' `filters` in `config/nav2_params.yaml`, the
+  masks in `masks/`). The README's
+  [Keep-out and speed zones](../src/warehouse_navigation/README.md#keep-out-and-speed-zones)
+  section explains the masks, the servers, the filters and the measured drives.
+  `evaluate_navigation` judges the zones in every run whose costmaps ran filters.
 
 ### Navigation command line (`warehouse_ops`, since 2026-11-16)
 
@@ -684,8 +745,11 @@ has a `wh_shell` function for that).
   result, time, path, recoveries, end error by ground truth and the time the collision monitor
   held the robot (where it stood, the command held, its velocity band, the monitor's state),
   the command age the base holds, the monitor's delay, the events of the log, the zones from the
-  layout's polygons (information until S6b) and the load, with a `[PASS]` or `[FAIL]` line for
-  each Phase 3a limit. `safety_scenarios` (since 2026-11-29, stage S5) drives the robot into
+  layout's polygons and the load, with a `[PASS]` or `[FAIL]` line for each Phase 3a limit. Since
+  S6b (2026-12-06) `nav_benchmark` also records each costmap's `filters`, and for a run whose
+  costmaps ran filters `evaluate_navigation` judges the zones: no keepout entry, no speed over a
+  zone's cap, no `Pose is in keepout zone` (information before, as in Phase 3a). Its
+  `--allowed-failures N` passes the goals check with all but N goals, for the repeat rule. `safety_scenarios` (since 2026-11-29, stage S5) drives the robot into
   safety situations and judges each case from a bag of its own; its first case, `mux_override`,
   overrides a goal with 2 s of teleop zero commands and checks the stop, the hand-back to Nav2
   and the goal. Measured: the survey route at 0.4 m/s took
@@ -697,7 +761,8 @@ has a `wh_shell` function for that).
   same bytes on every run; the benchmark's baseline (goals 1-10) passed 6 of 6 checks, all ten
   goals within 0.095 m, held command age at most 0.082 s, RTF 1.000, while the monitor held the
   robot for 62 s of 283 s; Phase 3a's acceptance runs (all 50 goals, three runs) passed 6 of 6
-  checks each, every goal reached, no hold over 0.6 s.
+  checks each, every goal reached, no hold over 0.6 s; S6b's run of goals 1-20 with the zones
+  passed 9 of 9.
 - **How to use it:** with `ros2 launch warehouse_bringup sim.launch.py world:=warehouse` running:
 
   ```bash
@@ -873,6 +938,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-12-06 | Stage 3a-close, the fixes from the review of Phase 3a. `evaluate_navigation` judges the goals against `results.json`'s `requested` count, and only in a run whose `status` is `completed`: a goal requested without an entry (never sent, or running when the run ended) counts as not succeeded, and a goal that only the bag's action status shows is listed as `#N` but not counted; without `results.json` the goals the bag saw start are counted, as before. The velocity smoother's ramp to zero is now described as it is (`nav2_params.yaml`, ADR-009, the report's concept 9, the `warehouse_navigation` and `warehouse_bringup` READMEs): in Nav2 1.3.13 its stamps run up to about 1 s ahead of the clock, so during the ramp the base's 0.15 s timeout is no backstop | The old rule counted only the goals in `results.json`, "of the goals sent": the first 36 goals of an acceptance run, marked `failed`, passed as 36 of 36, and a run stopped during goal 25 would have passed too. The three acceptance runs were complete (`completed`, 50 of 50 requested), and the new rule gives them 6 of 6 checks again. The smoother: from the second step after `velocity_timeout` on, each stamp is the previous step's time plus the whole time since the controller's last command (`velocity_smoother.cpp:318-338`), and `diff_drive_controller` accepts a stamp from the future, so if twist_mux or the collision monitor stopped forwarding during the ramp, the base would keep the last ramp command for up to about 1.25 s instead of 0.15 s. Worked out from the source, not measured. The setting stays: the default stamps bring back the stop-start driving | done | [warehouse_system_tests](../src/warehouse_system_tests/README.md#evaluate_navigation), [warehouse_navigation](../src/warehouse_navigation/README.md#from-a-goal-to-the-wheels) |
 | 2026-12-06 | Stage 3a-close, Phase 3a closed and tagged `phase-3a`. An independent review of `7da18a4..HEAD` against the Phase 3a plan in three parts (the navigation stack, the tools, the plan and the documents), each finding above low checked a second time: two medium findings, both fixed (row above) and checked again, none above low open. A clean build from a fresh clone of GitHub: 7 packages, no warnings. The demo, headless: `navigate --to pick_4_07` from the spawn (20.1 m), with a 2.5 s teleop override at 0.80 m/s on `cmd_vel_teleop` | The plan's 3a-close: done when no finding above low is open. In the demo the base's command was zero 0.021 s after the first teleop message, the robot stood 0.64 s after it (mux_override: 0.70 s), and Nav2's commands reached the base again 0.537 s after the last one (0.54 s); the goal ended SUCCEEDED after 31.1 s, 0.11 m from `pick_4_07`, no recoveries, exit code 0. Low findings left open for Phase 3b or later: `catch_all` selects only up to 1.25 m/s and 2.05 rad/s, so `teleop_twist_keyboard` raised past them is checked against the last band (S8a); the teleop window's status after Nav2's container exits and its Space key while a goal runs; `sim.launch.py`'s docstring calls `hardware:=mock` the CI mode; `nav_benchmark` drops a goal on a `RunError` and waits if the action server goes away; `navigate` keeps the previous goal's feedback; `evaluate_localization` prints only statistics after convergence; the root README's Try it command opens RViz (add `rviz:=false` when headless); the wording of `evaluate_navigation`'s line for a requested goal without an entry. The Phase 0 and Phase 1 reports and two old log rows now describe their reviews without naming the tools used | done | [Phase 3a report](phase-reports/phase-03a-nav2-navigation.md) |
 | 2026-12-06 | Stage S6a, the keep-out and speed masks (plan §3.3). `masks.py` builds three masks on the layout's own grid (`rasterize.grid()`: 636 x 428 cells of 0.05 m, south-west corner (-2.2, -2.7)): the planning mask, 100 within the 0.65 m core of each keep-out zone and 99 down to 1 over a 0.30 m ramp; the controller mask, 100 within 0.10 m; the speed mask, the limit x 100 within each speed zone's braking margin, the lower where two meet. `layout.yaml` gains `zones.margins` (localization 0.10 m, raster cell 0.05 m, ramp 0.30 m, filter latency 0.20 s); the core comes from `robot.yaml` (padded corner radius 0.456 m), and Nav2's top speed and braking from the velocity smoother's `max_velocity` and `max_decel` in `nav2_params.yaml`, read rather than copied (robot.yaml's `operating_limits` come in S7). A cell belongs to a grown zone if any part of it does, measured exactly from the cell's square to the polygon and rounded to a micrometre, instead of the plan's distance transform from cell centres. `generate` writes the six files into `warehouse_navigation/masks/` (its `Output` now holds bytes) and `--check` covers them; CMake installs the folder. Scale mode for the planning and speed masks (`occupied_thresh` 1.0, `free_thresh` 0.0: the value v is the grey 2.55 x (100 - v), rounded), trinary for the controller mask. The `masks` command checks nine rules (zones, core, ramp, controller, nesting, speed, files, goal poses, connectivity) and prints the margins, each mask's grid and cell hash, the 46 registry poses and an overlay | The planner checks only the robot's centre and the controller the padded outline, so the planning mask is grown by the turning radius and the controller mask only by the localization error, and the two must nest. Exact cell distances make the masks the same on every computer and the margins exact where a centre-based transform can be off by half a cell diagonal; reading Nav2's limits keeps one source for them. Measured: margins core 0.627 -> 0.65 m, speed 0.755 -> 0.80 m (0.3 m/s) and 0.675 -> 0.70 m (0.5 m/s); 53,700 core and 9,192 ramp cells (along a straight edge 83, 66, 50, 34, 17, 1), 36,384 controller cells, 23,802 cells at 30 and 55,040 at 50, none unknown; nesting gap 0.500 m against the 0.456 m corner radius; the staging poses 0.320 m outside the core with their goal circles 0.264 m clear of the controller mask (the plan expected 0.19-0.26 m); one free region of 149,108 cells (372.8 m²) holding all 43 goal poses. All nine rules pass. Two `generate` runs, and a write from an empty folder, gave the same bytes; the world, the registry and the inventory are unchanged. A separate decoder that follows `map_io.cpp` (float32, `std::round`) reads the files back to the report's three cell hashes and grids, and maps the 256 grey levels onto every value 0-100. The pose table agrees with the plan's `keepout_check.py` on every pose's nearest zone, distance and centre-to-core; for 25 poses whose nearest zone point is a corner the circle-to-controller value is 0.001-0.009 m smaller, because the rasterised mask reaches up to 0.158 m past a corner where the script assumes 0.15 m. The goal set's header still lists the old `layout.yaml` hash; a copy written now differs only in that line | done | [warehouse_layout](../src/warehouse_layout/README.md#the-keepout-and-speed-masks), [masks/README.md](../src/warehouse_navigation/masks/README.md) |
+| 2026-12-06 | Stage S6b, the costmap filters (plan §3.3). `costmap_filters.launch.py`, started by `sim.launch.py` with `navigation:=true`, runs `/filter_container` (a `component_container_isolated`) in the system scope: a mask server (`nav2_map_server::MapServer`) and a filter info server (`CostmapFilterInfoServer`) per mask, and `lifecycle_manager_filters`. Its `masks` argument names the folder, and the launch stops naming any missing file. Every topic is absolute and latched. The global costmap runs a KeepoutFilter on the planning mask (`override_lethal_cost` false); the local costmap runs one on the controller mask (true, plan P3-D32) and a SpeedFilter (type 2, absolute: limit = value x 0.01 m/s) that publishes on `<robot_namespace>/speed_limit`. `nav.rviz` shows the planning keep-out mask and the speed mask, with the controller mask switched off. `zones.py` takes the core from `masks.margins()` instead of a copied constant; `goal_set` keeps its own 0.65 m and 0.30 m, so the frozen goal set is unchanged. `nav_benchmark` records each costmap's `filters`; `evaluate_navigation` judges the three zone checks when they are not empty, and gains `--allowed-failures N`. The README's H1 now lists 20 lifecycle nodes. The new H9 checks the info messages, the masks' cell hashes against `masks --report`, the filters' parameters, and the one publisher and one subscriber of `/robot1/speed_limit` | One process and one DDS participant for the six servers (ROS 2 skill, `lifecycle-components.md` §5-6). A lifecycle manager of their own, so a filter server never resets the map server. Absolute names, because the filter subscribes to the mask topic exactly as the info names it. The speed filter only in the local costmap, which updates at 10 Hz. Measured headless under the performance profile: H1 printed its 20 lines `active [3]` at the first try, 17 s after the launch, and H9 the stated values, the three hashes equal. `navigate --pose 25.0 10.25 0`: SUCCEEDED in 48.6 s, 28.4 m, no recovery. `speed_limit` read 0.3 (0.29999999329447746) at the packing area and the staff crossing, 0.5 three times at aisle ends, and 0.0 after each; the path bent round the forklift area, the outline 0.72 m from it. `nav_benchmark --goals 20`: 20 of 20 goals and 9 of 9 checks with `--allowed-failures 1`. There was no keepout entry (the outline at least 0.87 m from a zone, the centre at least 0.51 m outside every core, at goal 12); in the 6 speed zones entered, commands and speeds reached the cap and never passed it; and there was no `Pose is in keepout zone`. Held command age p99.9 0.081 s, max 0.082 s; RTF 0.996 (0.966 over the worst 10 s). The goals took 616.3 s against 447.6 s in S5, over the same 316.2 m (172.5 s under 0.3 m/s, 100.1 s under 0.5 m/s); `filter_container` used 0.42 cores, the run 3.98. `navigate --pose 25.0 6.5 0`, inside the forklift area: FAILED, 208 NO_VALID_PATH, exit code 1, after 23.9 s (six recovery rounds, 16 recoveries). The robot only turned in place, its outline at least 0.80 m from the area. No tuning: `keepout_ramp` and the core are unchanged. Open for the owner: (1) goals 2 and 7 turned back and forth at the edge of the goal tolerance until the progress checker failed (3 recoveries each), because the Rotation Shim checks the position again at each 1 Hz replan; (2) a local clear resets the SpeedFilter to base 0 and multiplier 1 but keeps the old mask, so `speed_limit` once read 30.0 for 0.1 s; (3) 5 of 7 local clears outlasted the tree's 20 ms `default_server_timeout`, against none of 80 before S6b | done | [warehouse_navigation](../src/warehouse_navigation/README.md#keep-out-and-speed-zones), [warehouse_system_tests](../src/warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b) |
 
 ## Planned features
 
@@ -881,8 +947,8 @@ Short list per milestone; details and acceptance criteria are in the plan. All *
 - **M1 Core AMR (`v1.0.0`)**
   - Phase 1's demo GIF: teleop with the RViz sensor view, recorded by the maintainer (steps in
     [exercise 7 of the Phase 1 report](phase-reports/phase-01-robot-description.md#exercise-7-run-the-demo-with-windows-and-record-the-gif)).
-  - Phase 3b: the keep-out and speed filters in Nav2 (the masks exist since S6a), the safety
-    fields measured, and robot revision C.
+  - Phase 3b: robot revision C with two low corner lidars, and the safety fields measured (the
+    keep-out and speed zones exist since S6a and S6b).
   - Custom interfaces and a behaviour-tree task executor (Phase 4a).
   - Order manager, order generator and KPI tracking (Phase 4b).
   - Operator dashboard v1, our own Flask web app: overview, orders, live map, live updates

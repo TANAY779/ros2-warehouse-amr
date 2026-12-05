@@ -363,8 +363,9 @@ Nav2's costmap filters change a costmap wherever a *mask* tells them to. A mask 
 like the SLAM map (a YAML file and a PGM image in map_server's format), but its cells hold the
 filter's values instead of free and occupied. `generate` writes three masks from the layout's
 zones into `src/warehouse_navigation/masks/` (six files, committed like the world), and
-`ros2 run warehouse_layout masks` checks them against the rules of plan §3.3. The servers that
-publish the masks and the filters that read them come in the next stage of Phase 3b (S6b).
+`ros2 run warehouse_layout masks` checks them against the rules of plan §3.3. Since stage S6b,
+`warehouse_navigation`'s `costmap_filters.launch.py` publishes them and the costmaps' filters
+read them ([Keep-out and speed zones](../warehouse_navigation/README.md#keep-out-and-speed-zones)).
 
 | Mask | Read by | Cell values | Mode |
 |---|---|---|---|
@@ -410,8 +411,12 @@ layer included. With a bare core, Smac's cheapest path would run along the core'
 bit of tracking error would land in the controller's footprint check ("collision ahead"). So
 beyond the core the planning mask falls from 99 to 1 over 0.30 m. The KeepoutFilter turns values
 1-99 into costs 3-251, and Smac keeps away from those costs where there is room. Along a straight
-zone edge the cells read 83, 66, 50, 34, 17 and 1 at 0.70, 0.75, ... 0.95 m. If S6b's runs pass
-too close to a core, the ramp's width is the first thing to tune, then the core (by 0.05 m).
+zone edge the cells read 83, 66, 50, 34, 17 and 1 at 0.70, 0.75, ... 0.95 m. If a run passes
+too close to a core, the ramp's width is the first thing to tune, then the core (by 0.05 m). S6b's
+benchmark of goals 1-20 on 2026-12-06 needed neither: no keepout entry, and the robot's centre
+stayed at least 0.51 m outside every core (goal 12, at the packers' walkway); the outline came no
+nearer than 0.87 m to a zone
+([`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b)).
 
 ### Speed margins from braking
 
@@ -467,8 +472,9 @@ change, until they are written again; `masks --report` prints each margin worked
 - **`cells sha256`:** the SHA-256 of a mask's values, one per line, row by row from the origin,
   the order of `nav_msgs/OccupancyGrid`. It is what
   `ros2 topic echo --once --field data <mask topic> | grep -oE -- '-?[0-9]+' | sha256sum` gives for
-  the published mask, so stage S6b can check by hand that every published cell holds the
-  intended value (plan §3.6, H9).
+  the published mask, so check H9 of the
+  [`warehouse_navigation` README](../warehouse_navigation/README.md#checking-nav2-by-hand)
+  shows by hand that every published cell holds the intended value (plan §3.6).
 
 ### Goal poses against the zones
 

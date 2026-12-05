@@ -81,7 +81,12 @@ import yaml
 SCHEMA_VERSION = 1
 FRAME_ID = 'map'
 SPAWN_ROBOT = 'robot1'           # goal 1's distance and the connected free space start here
-KEEPOUT_DISTANCE = zones.PLANNING_CORE + zones.PLANNING_RAMP     # 0.95 m (rule 2)
+# The planning core round each keepout zone and its cost ramp (plan section 3.3), as they were
+# when the set was written. Fixed here rather than read from the masks (zones.planning_margins):
+# a core or ramp tuned later must not change the frozen set (P3-D22).
+CORE = 0.65                      # m (rule 3: the free space without the cores)
+RAMP = 0.30                      # m
+KEEPOUT_DISTANCE = CORE + RAMP   # 0.95 m (rule 2)
 MIN_STEP = 3.0                   # m from the goal before (rule 4)
 XY_DECIMALS = 3                  # 1 mm
 YAW_DECIMALS = 4                 # 0.0001 rad
@@ -199,7 +204,7 @@ class FreeSpace:
         for zone in keepouts:
             zone_distance = np.minimum(zone_distance,
                                        zones.polygon_distance(xs, ys, zone.polygon))
-        centre_free = (free_distance > centre_clearance) & (zone_distance > zones.PLANNING_CORE)
+        centre_free = (free_distance > centre_clearance) & (zone_distance > CORE)
         # 4-connected (cells sharing an edge): the stricter choice.
         labels, self.regions = ndimage.label(centre_free)
         spawn_label = self._label_at(labels, spawn.x, spawn.y)
@@ -320,7 +325,7 @@ def render(layout, goals, measured, seed, inputs, rule_numbers):
     hall = layout.hall.box
     goal_circle, centre_clearance = rule_numbers
     count = len(goals)
-    core, ramp = zones.PLANNING_CORE, zones.PLANNING_RAMP
+    core, ramp = CORE, RAMP
     floor = (f'x {number(hall.x0, 1)} .. {number(hall.x1, 1)}, '
              f'y {number(hall.y0, 1)} .. {number(hall.y1, 1)}')
     header = [

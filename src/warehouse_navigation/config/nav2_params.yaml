@@ -24,9 +24,11 @@
 # and such nodes read only the process's parameter file: without it they would run on their
 # defaults, silently.
 #
-# Not in this file yet: costmap filters for the keep-out and speed zones (stage S6b) and the
-# corner lidars (S7). twist_mux, between the velocity smoother and the collision monitor (S5),
-# is configured in warehouse_bringup's config/twist_mux.yaml.
+# The keep-out and speed zones (stage S6b) are costmap filters in both costmaps (below); their
+# masks and filter info come from the servers of config/costmap_filters.yaml, started once for
+# all robots by launch/costmap_filters.launch.py. Not in this file yet: the corner lidars (S7).
+# twist_mux, between the velocity smoother and the collision monitor (S5), is configured in
+# warehouse_bringup's config/twist_mux.yaml.
 
 # Runs the behaviour trees: plan, follow, recover.
 bt_navigator:
@@ -63,7 +65,10 @@ controller_server:
     # the collision monitor, the docking server and the behavior server set it too.
     enable_stamped_cmd_vel: true
     odom_topic: odom                 # default, relative: /robot1/odom
-    speed_limit_topic: speed_limit   # default, relative: /robot1/speed_limit (the speed zones of stage S6b)
+    # Default, relative: /robot1/speed_limit, where the local costmap's SpeedFilter publishes
+    # the speed zones' limit (below). Its only publisher: the route server's AdjustSpeedLimit
+    # is left out (route_server below).
+    speed_limit_topic: speed_limit
     failure_tolerance: 0.3           # s the controller may fail before the goal fails (default 0.0: at once); Nav2's sample
     progress_checker_plugins: ["progress_checker"]   # default
     goal_checker_plugins: ["goal_checker"]           # default
@@ -100,7 +105,7 @@ controller_server:
       closed_loop: true              # default
       # Regulated Pure Pursuit, the primary controller: start values, measured in S3b and S4;
       # the stall fix after S3b changed three of them (below).
-      desired_linear_vel: 1.0        # m/s (default 0.5): open floor; the speed zones of S6b lower it through speed_limit
+      desired_linear_vel: 1.0        # m/s (default 0.5): open floor; in a speed zone speed_limit replaces it
       use_velocity_scaled_lookahead_dist: true   # default false: look further ahead at higher speed
       lookahead_time: 1.2            # s (default 1.5): lookahead = speed x 1.2 s, between the two limits below
       min_lookahead_dist: 0.4        # m (default 0.3)
@@ -173,6 +178,9 @@ global_costmap:
       # float) means this section did not reach the node.
       footprint_padding: 0.04
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      # Default none. Filters run after every layer, inflation included, so the keep-out cells
+      # they write are never inflated: the mask itself carries the margins (plan section 3.3).
+      filters: ["keepout_filter"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true   # default: /map is latched (transient local)
@@ -208,6 +216,21 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.70       # m (default 0.55)
         cost_scaling_factor: 3.0     # default 10.0; RPP's inflation_cost_scaling_factor must equal it
+      # The planning keepout mask: lethal in a 0.65 m core round each keep-out zone, then a cost
+      # ramp over 0.30 m. Smac 2D checks only the cell under the robot's centre, so the core is
+      # the robot's padded corner radius plus the localization error (plan section 3.3). A mask
+      # value v becomes the cost 254 x v / 100: the core 254, the ramp 251 down to 3.
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true                # default
+        # Absolute: the info server runs once for all robots, in the system scope
+        # (config/costmap_filters.yaml). A relative name would be /robot1/global_costmap/...
+        filter_info_topic: /keepout_global_filter_info
+        # Default. With true, a robot whose centre stands on a lethal cell would get cost 252,
+        # which Smac treats as free, written over the whole mask, and could plan straight
+        # through every zone until it left. With false it gets "Start occupied" and is driven
+        # out by hand (plan P3-D32).
+        override_lethal_cost: false
 
 local_costmap:
   local_costmap:
@@ -226,6 +249,7 @@ local_costmap:
       footprint: "[]"                # written in by the launch, as in the global costmap
       footprint_padding: 0.04        # m (default 0.01): robot.yaml's padding
       plugins: ["voxel_layer", "inflation_layer"]
+      filters: ["keepout_filter", "speed_filter"]   # default none; run after every layer
       voxel_layer:                   # as in the global costmap, with the default ranges
         plugin: "nav2_costmap_2d::VoxelLayer"
         origin_z: 0.0
@@ -247,6 +271,30 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.70
         cost_scaling_factor: 3.0
+      # The controller keepout mask: lethal within 0.10 m (the localization error) of each
+      # keep-out zone. Regulated Pure Pursuit and the Rotation Shim check the padded outline
+      # against this costmap and stop before it touches a lethal cell.
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: /keepout_local_filter_info
+        # Default false. While the robot's centre stands on a lethal cell of this mask, the
+        # filter writes 252 instead of 254 into the mask's cells and warns "KeepoutFilter: Pose
+        # is in keepout zone, reducing cost override to navigate out.", so a robot that clipped
+        # a zone can finish leaving it. Only here: on the planning mask it would open every zone
+        # to the planner (keepout_filter of the global costmap above).
+        override_lethal_cost: true
+      # The speed mask: in each speed zone, grown by the distance to brake to its limit, the
+      # limit x 100. The filter reads the cell under the robot's centre at each update (10 Hz)
+      # and publishes on a change: limit = 0.01 x the cell's value (speed_info_server), or 0.0
+      # for no limit. The controller server reads it and caps Regulated Pure Pursuit's speed.
+      speed_filter:
+        plugin: "nav2_costmap_2d::SpeedFilter"
+        enabled: true
+        filter_info_topic: /speed_filter_info
+        # Default speed_limit, relative to the costmap node: /robot1/local_costmap/speed_limit,
+        # which the controller server does not read. Absolute, to the controller's topic.
+        speed_limit_topic: <robot_namespace>/speed_limit
 
 # Limits speed and acceleration between the controller (cmd_vel_nav) and twist_mux
 # (cmd_vel_smoothed), which passes Nav2's commands on to the collision monitor unless teleop
@@ -426,8 +474,8 @@ route_server:
   ros__parameters:
     base_frame: base_footprint       # default base_link
     # Default AdjustSpeedLimit and ReroutingService. AdjustSpeedLimit would publish on
-    # speed_limit too, next to the speed zones' publisher (S6b). A list other than the default
-    # needs each operation's plugin.
+    # speed_limit too, next to the speed zones' SpeedFilter, and the two would overwrite each
+    # other's limit. A list other than the default needs each operation's plugin.
     operations: ["ReroutingService"]
     ReroutingService:
       plugin: "nav2_route::ReroutingService"
