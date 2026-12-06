@@ -365,6 +365,54 @@ costmaps, turn 90° in place, wait 5 s. After 6 failed rounds the goal fails. Th
 not the navigator's 20 ms, because since the zones a clear takes up to 28 ms
 ([below](#what-a-clear-does-to-the-speed-limit)).
 
+### The shim checks every new path (goal-end stage)
+
+The Rotation Shim checks the path's direction each time the controller gets a new path, and the
+tree plans a new path once a second. If the path, taken 0.5 m along it, points more than 45° away
+from the robot's heading, the shim turns the robot in place before Regulated Pure Pursuit drives
+(Nav2 1.3.13, `nav2_rotation_shim_controller.cpp`: `setPlan` marks every new path as new,
+line 395; the check, lines 210-252). That is what turns the robot back to its route after teleop
+turned it round, after a recovery's 90° turn, or when a replan sends it back the way it came.
+
+Close to the goal the same check misfires. The path is then shorter than 0.5 m, so the point the
+shim checks is the goal itself (lines 283-286), a few centimetres away. Once AMCL puts the robot
+within the goal checker's 0.10 m, the shim turns it to the goal's heading (lines 173-200), but
+each new path, a second later, resets that check and marks the path as new again (lines 393-399).
+If the robot then stands just outside 0.10 m with the goal beside or behind it, the shim turns it
+to face the goal, RPP creeps a few centimetres, and the turn to the heading starts again. The
+robot turns back and forth until it gets in, or until the progress checker (0.5 m in 10 s) fails
+the controller and the tree's recovery clears the costmaps. It happens after a slow approach:
+goal 2 when it comes in below 0.4 m/s, and goal 7, which always comes in at RPP's crawl in the
+staff crossing (and goal 6 when it is reached from goal 7, in a targeted run). In the 10 runs of
+goals 1-20 with the zones it happened 6 times, in 5 runs (goal 2 3 times, goal 7 3 times). Every
+goal still succeeded; from 0.20 m out such a goal took 7.1-16.5 s, against 3.1-5.5 s without.
+
+`rotate_to_heading_once: true` makes the shim check only the first path to a new goal: it
+compares the last pose of each new path with the old path's (`isGoalChanged`, lines 382-391)
+and treats a path to the same goal as old, unless the shim is turning at that moment. Tried in
+the goal-end stage (2026-12-06), it did not remove the turning back and forth: two runs of goals
+1-20 had none, but a targeted run that met goals 6 and 7 eight times each had it 3 times, as
+often as without the setting. Each new path still resets the shim's check of the goal's
+position whatever the setting (line 398), so the turn to the goal's heading still stops and
+starts again; with the setting it is RPP that turns the robot back towards the goal point in
+between. And a path to the same goal that points away from the robot now goes to RPP, which
+never turns in place here (`use_rotate_to_heading: false`, `regulated_pure_pursuit_controller.cpp`
+305-317) and with `allow_reversing: false` drives forward on the arc towards a point behind it
+(148-160, 226-266). After teleop turned the robot round on open floor and handed back, Nav2 drove
+it in a forward loop of 0.72-1.01 m, as far as 0.54-0.79 m from where teleop left it, before it
+faced the goal (4 trials); with the setting false it turned in place there (4 trials). At goal 7,
+after the progress checker had failed, it drove such a loop out to 0.74 m from the goal and back,
+and at goal 2, after turning to the goal's heading, out to 0.65 m and back.
+By the same code the same would happen after a recovery's 90° turn and after a replan the other
+way, and in a 1.6 m pick aisle a loop like that does not fit (both worked out, not measured).
+So the setting stays false, Nav2's default, and the turning back and forth at the goal is
+accepted. The numbers are in the
+[`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-at-the-goal-end-goal-end-stage).
+Nav2 1.3.13 has no tree node that stops replanning near the goal (option (d) there): the nearest,
+`GoalReached`, takes its radius from the navigator's `goal_reached_tol`, and a tree that skipped
+planning inside it would follow the previous goal's path when a new goal starts that close (the
+navigator keeps one blackboard for every goal, `bt_action_server_impl.hpp` 185 and 246-264).
+
 ### Three scans (revision C)
 
 Since stage S7 the robot carries three lidars (`warehouse_description`): the puck's `scan` at
@@ -455,7 +503,7 @@ Turning at the same time swings the corners further out, so the need is larger t
 | 3 | `slow` | 0.05 … 0.30 | -1.0 … 1.0 | 0.475, at 0.3 | 0.542, -0.427, 0.417 | 0.55, -0.43, 0.42 |
 | 4 | `aisle` | 0.30 … 0.50 | -1.0 … 1.0 | 0.578, at 0.5 | 0.642, -0.370, 0.441 | 0.65, -0.37, 0.45 |
 | 5 | `fast` | 0.50 … 1.00 | -1.0 … 1.0 | 0.953, at 1.0 | 0.997, -0.369, 0.549 | 1.00, -0.37, 0.55 |
-| 6 | `catch_all` | -1.25 … 1.25 | -2.05 … 2.05 | 1.15 at 1.2, 0.475 back at 0.3 | 1.183, -0.551, 0.870 | 1.19, -0.56, 0.88 |
+| 6 | `catch_all` | any (-inf … inf) | any (-inf … inf) | 1.15 at 1.2, 0.475 back at 0.3 | 1.183, -0.551, 0.870 | 1.19, -0.56, 0.88 |
 
 Metres from `base_footprint`. What each band is for:
 
@@ -470,19 +518,32 @@ Metres from `base_footprint`. What each band is for:
 - `aisle`, up to 0.5 m/s, the pick aisles' speed. On a 1.6 m pick aisle's centreline it leaves
   0.35 m to each face.
 - `fast`, up to 1.0 m/s, Nav2's top speed on the open floor.
-- `catch_all`, every other command the base can carry out: teleop turning faster than
-  1.0 rad/s while it drives, driving faster than 1.0 m/s, or reversing faster than 0.3 m/s. The
-  base clamps every command to -0.3 … 1.2 m/s and ±2.0 rad/s, so the field is sized for those.
-  The band reaches a little further (1.25 m/s, 2.05 rad/s), so that the commands the base clamps
-  fall in it. Its sides stand 0.88 m out, beyond the 0.80 m to the faces of a 1.6 m pick aisle,
-  so in a pick aisle it stops the robot, by design.
+- `catch_all`, every other command, however large: teleop turning faster than 1.0 rad/s while
+  it drives, driving faster than 1.0 m/s, or reversing faster than 0.3 m/s. The base clamps
+  every command to -0.3 … 1.2 m/s and ±2.0 rad/s, so the field is sized for those. The band has
+  no bounds: `.inf` in YAML is infinity, and the monitor compares with it as with any number
+  (`ros2 param get` prints `inf`). Its sides stand 0.88 m out, beyond the 0.80 m to the faces of
+  a 1.6 m pick aisle, so in a pick aisle it stops the robot, by design.
 
 Nav2's commands stay in bands 1, 3, 4 and 5: the velocity smoother caps them at 1.0 m/s and
-1.0 rad/s, and Nav2 never reverses. A command in no band keeps the field of the command before,
-and the monitor warns `Velocity is not covered by any of the velocity polygons` every 2 s.
-Neither Nav2 nor the teleop window can send one. teleop_twist_keyboard can: each press of `w` or
-`q` raises its speed by 10 %, and each press of `e` or `q` its turn, with no limit
+1.0 rad/s, and Nav2 never reverses. A command in no band would keep the field of the command
+before, and the monitor would warn `Velocity is not covered by any of the velocity polygons`
+every 2 s; since `catch_all` takes every command, none is in no band. Until the goal-end stage
+(2026-12-06) `catch_all` took only -1.25 … 1.25 m/s and ±2.05 rad/s, a little past the base's
+limits. Nav2 and the teleop window stayed inside that, but teleop_twist_keyboard did not: each
+press of `w` or `q` raises its speed by 10 %, and each press of `e` or `q` its turn, with no
+limit, and after the 8th press of `e` or `q` its commands selected no band
 ([warehouse_bringup README](../warehouse_bringup/README.md#teleop_twist_keyboard-in-a-terminal)).
+Widening only the band's range closed that, and the field stayed as it was: whatever the command,
+the base carries out at most its limits, and the field is sized for them. Checked in Gazebo on
+2026-12-06, the robot standing at x 16, y 6, commands on `cmd_vel_teleop`. With a 1.0 m post
+1.10 m ahead (its near face 1.065 m out: inside `catch_all`'s field, outside `fast`'s 1.00 m and
+every smaller field), 1.5 m/s forward and 2.5 rad/s in place each brought one STOP from
+`velocity_fields`, 21 ms after the first command. `cmd_vel` stayed silent, and the robot moved
+0.000 m and turned 0.0°. Without the post the same commands drove the robot (0.29 m, then 125°)
+under `catch_all`'s field, with no STOP and no `not covered` warning. With the old range,
+2.5 rad/s was in no band, so by Nav2's code the monitor would have kept the field of the command
+before (here `rotate`'s, 0.485 m round the robot, which the post is outside); that was not run.
 
 A rectangle's corners reach further than the sweep itself: the `slow` field's front corners lie
 0.69 m from the centre, while its swept outline with the 5 cm reaches 0.55 m at most, in any
@@ -492,7 +553,8 @@ side (every spare is 0 m or more:
 [warehouse_description README](../warehouse_description/README.md#the-safety-fields-safety_fields)). H10 below
 checks that the running monitor holds these polygons. The verdict comes from the safety
 scenarios: `turn_in_place` for `rotate` (stage S8a: in two runs the monitor stopped all 16
-turns next to a post, 11-29 ms after the first command, and the robot did not turn;
+turns next to a post, 11-29 ms after the first command, and the robot did not turn; with
+`catch_all`'s new range, in the goal-end stage, again all 16, 11-22 ms;
 [warehouse_system_tests README](../warehouse_system_tests/README.md#safety-scenarios)), then
 stage S8b's `stopping` and `dropped_box` for the bands that drive.
 
@@ -1191,11 +1253,11 @@ multiplier of (a). The guard passes these on unchanged, so `speed_limit_raw` say
 after a clear of the local costmap, when it can say 30.0 or 50.0 for one update and
 `speed_limit` says 0.29999999329447746.
 
-**H10. The fields the monitor runs** (stage S8a). The bands in the order the monitor tries them,
-then each band's points:
+**H10. The fields the monitor runs** (stage S8a; `catch_all`'s range since the goal-end stage).
+The bands in the order the monitor tries them, each band's points, then `catch_all`'s range:
 
 ```bash
-P /robot1/collision_monitor velocity_fields.velocity_polygons velocity_fields.rotate.points velocity_fields.reverse.points velocity_fields.slow.points velocity_fields.aisle.points velocity_fields.fast.points velocity_fields.catch_all.points
+P /robot1/collision_monitor velocity_fields.velocity_polygons velocity_fields.rotate.points velocity_fields.reverse.points velocity_fields.slow.points velocity_fields.aisle.points velocity_fields.fast.points velocity_fields.catch_all.points velocity_fields.catch_all.linear_min velocity_fields.catch_all.linear_max velocity_fields.catch_all.theta_min velocity_fields.catch_all.theta_max
 ```
 
 ```text
@@ -1206,17 +1268,22 @@ velocity_fields.slow.points: String value is: [[0.55, 0.42], [0.55, -0.42], [-0.
 velocity_fields.aisle.points: String value is: [[0.65, 0.45], [0.65, -0.45], [-0.37, -0.45], [-0.37, 0.45]]
 velocity_fields.fast.points: String value is: [[1.00, 0.55], [1.00, -0.55], [-0.37, -0.55], [-0.37, 0.55]]
 velocity_fields.catch_all.points: String value is: [[1.19, 0.88], [1.19, -0.88], [-0.56, -0.88], [-0.56, 0.88]]
+velocity_fields.catch_all.linear_min: Double value is: -inf
+velocity_fields.catch_all.linear_max: Double value is: inf
+velocity_fields.catch_all.theta_min: Double value is: -inf
+velocity_fields.catch_all.theta_max: Double value is: inf
 ```
 
-It passes when the six bands come in this order and each `points` string equals, character for
+It passes when the six bands come in this order, each `points` string equals, character for
 character, the line that `ros2 run warehouse_description safety_fields` prints for that band
-under "The points of each band as configured". The `rotate` string is one line of 406
-characters: YAML joins the five lines of the quoted string in `nav2_params.yaml` with single
-spaces. A band left out of `velocity_polygons` is not used, even with its own block in the file
-(as a source left out of `observation_sources`, H7), and a band out of order changes which field
-a command gets, because the monitor takes the first band that contains it. `Parameter not set`
-for a band's `points` means the band is not in the list. The numbers behind each polygon are in
-[The safety fields](#the-safety-fields).
+under "The points of each band as configured", and `catch_all`'s four bounds are `-inf`, `inf`,
+`-inf` and `inf`: a finite bound would leave the commands beyond it in no band. The `rotate`
+string is one line of 406 characters: YAML joins the five lines of the quoted string in
+`nav2_params.yaml` with single spaces. A band left out of `velocity_polygons` is not used, even
+with its own block in the file (as a source left out of `observation_sources`, H7), and a band
+out of order changes which field a command gets, because the monitor takes the first band that
+contains it. `Parameter not set` for a band's `points` means the band is not in the list. The
+numbers behind each polygon are in [The safety fields](#the-safety-fields).
 
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
@@ -1240,7 +1307,9 @@ same day (stage S6c), on the launch of the S6c benchmark with the robot standing
 goals, H9 (c) and (d) printed the values above, the guard's included. Later again (stage S8a),
 on two fresh launches with the robot standing at x 16, y 6 and nothing else running, H10,
 started about 20 s after the launch, printed the values above, each `points` string equal to
-`safety_fields`' line.
+`safety_fields`' line. In the goal-end stage (2026-12-06), on a fresh launch set up the same way,
+H10 started about 30 s after the launch printed the values above, `catch_all`'s four bounds
+included, each `points` string again equal to `safety_fields`' line.
 
 ### Things that look wrong but are not
 

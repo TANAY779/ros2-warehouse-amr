@@ -242,8 +242,10 @@ not see what only that lidar sees.
 appears. The command (v, ω) holds for the reaction time, then the base brakes v and ω to zero,
 each at its own deceleration. The outline's corners are moved in steps of 2 ms, and the extents
 of everything they pass are kept, in `base_footprint` as it stood when the obstacle appeared.
-That is done for 7 x 7 commands spread over the band, each clamped to what the base carries out,
-and the extents are grown by the stop margin. Each input and the file it comes from:
+That is done for 7 x 7 commands spread over the band, and the extents are grown by the stop
+margin. The band is first cut to the base's limits: the base clamps every command to them, so a
+command beyond them sweeps what the limit sweeps. That is how `catch_all`, whose band has no
+bounds, gets a finite need. Each input and the file it comes from:
 
 | Input | Value | From |
 |---|---|---|
@@ -267,11 +269,12 @@ and the extents are grown by the stop margin. Each input and the file it comes f
  3  slow       0.05 … 0.30    -1.00 … 1.00    0.542  -0.427  0.417   0.550  -0.430  0.420   0.008   0.003  0.003
  4  aisle      0.30 … 0.50    -1.00 … 1.00    0.642  -0.370  0.441   0.650  -0.370  0.450   0.008   0.000  0.009
  5  fast       0.50 … 1.00    -1.00 … 1.00    0.997  -0.369  0.549   1.000  -0.370  0.550   0.003   0.001  0.001
- 6  catch_all  -1.25 … 1.25   -2.05 … 2.05    1.183  -0.551  0.870   1.190  -0.560  0.880   0.007   0.009  0.010
+ 6  catch_all  -inf … inf     -inf … inf      1.183  -0.551  0.870   1.190  -0.560  0.880   0.007   0.009  0.010
 ```
 
 - `#`: the order in which the monitor tries the bands; the first that contains the command wins.
-- `v`, `ω`: the commands the band takes, bounds included.
+- `v`, `ω`: the commands the band takes, bounds included. `-inf … inf` is no bound at all
+  (`.inf` in `nav2_params.yaml`).
 - `need`: how far the swept outline plus the stop margin reaches, in metres from
   `base_footprint`: forward (`front`), backward (`rear`, negative) and to either side (`|y|`).
 - `polygon`: how far the configured polygon reaches the same ways; for the sides, the nearer
@@ -303,16 +306,18 @@ the monitor (the lines of the `rotate` string joined with single spaces). Check 
 
 (`rotate` is shortened here: it is one line of 406 characters, its 24 corners.)
 
-The last part lists, for three sets of commands, the bands they select and the commands that
+The last part lists, for four sets of commands, the bands they select and the commands that
 fall in no band. For such a command the monitor keeps the previous field and warns. The sets are
-Nav2's commands (the velocity smoother's limits), every command the base carries out, and the
-teleop window's while Nav2 runs. Since stage S5 the window sends to twist_mux, which passes its
+Nav2's commands (the velocity smoother's limits), every command the base carries out, the
+teleop window's while Nav2 runs, and any command at all (`-inf … inf`, for
+teleop_twist_keyboard, below). Since stage S5 the window sends to twist_mux, which passes its
 commands to the monitor only while Nav2 runs, and then the window is in its manual mode: forward
 and backward at most 0.3 m/s, turning at up to the base's 2.0 rad/s. Nav2 uses `rotate`, `slow`,
 `aisle` and `fast`; the base all six; the teleop window `rotate`, `reverse`, `slow` and, when it
-turns faster than 1.0 rad/s while it drives, `catch_all`; and no command falls in no band. A last
-line says what the window does without Nav2: up to 1.2 m/s forward and 0.3 m/s backward, through
-twist_mux straight to the base, with no monitor running. The window's two speeds are written in
+turns faster than 1.0 rad/s while it drives, `catch_all`; any command all six. In none of the
+four sets does a command fall in no band. A last line says what the window does without Nav2:
+up to 1.2 m/s forward and 0.3 m/s backward, through twist_mux straight to the base, with no
+monitor running. The window's two speeds are written in
 `safety_fields.py` by hand (`TELEOP_MANUAL_MODE_SPEED`, `TELEOP_MAX_REVERSE_SPEED`):
 `warehouse_bringup`, which holds the window, depends on this package, so this package cannot
 read them from there.
@@ -330,18 +335,22 @@ runs its commands pass the monitor. It sends the key's factor times its `speed` 
     j l    0.00 ±1.00  rotate               0.00 ±1.00  rotate
     ,     -0.30  0.00  reverse             -0.50  0.00  catch_all
     . m   -0.30 ±1.00  reverse             -0.50 ±1.00  catch_all
-    Each press of w multiplies speed by 1.1, of e turn, of q both, without a limit. The first
-    press after which a key's command is in no band, and speed and turn then:
-      from speed 0.3: w the 15th (1.253, 1.000); e the 8th (0.300, 2.144); q the 8th (0.643, 2.144)
-      from speed 0.5: w the 10th (1.297, 1.000); e the 8th (0.500, 2.144); q the 8th (1.072, 2.144)
+    Each press of w multiplies speed by 1.1, of e turn, of q both, without a limit.
+    After any number of presses of q, w or e, in no band: none (the bands take every command:
+    any command, above).
 ```
 
 At its defaults its reverse keys ask for 0.5 m/s and select `catch_all`; the base reverses at
 its 0.3 m/s, for which `catch_all`'s rear is sized, but the field's sides, 0.88 m out, stop the
-robot in a pick aisle. Past the presses above a key's command is in no band, and the monitor then
-keeps the field of the command before while the base drives at up to 1.2 m/s and 2.0 rad/s. The
-`rotate` field, for one, reaches 0.485 m, where 1.2 m/s needs 1.183 m ahead. The bands stay as
-they are; what a person driving with it should do is in `warehouse_bringup`'s README.
+robot in a pick aisle. However often `q`, `w` or `e` is pressed, every command still selects a
+band: whatever does not fit a smaller band selects `catch_all`, whose band has no bounds, and the
+base clamps the command to 1.2 m/s and 2.0 rad/s, for which `catch_all`'s field is sized. Until
+the goal-end stage (2026-12-06) `catch_all` took only 1.25 m/s and 2.05 rad/s, and the tool
+printed instead the press after which a key's command left every band: the 8th of `e` or `q`
+(turn 2.14 rad/s), the 15th of `w` from 0.3 m/s, the 10th from 0.5 m/s (1.30 m/s). The monitor
+then kept the field of the command before, `rotate`'s 0.485 m for one, where 1.2 m/s needs
+1.183 m ahead. The tool still prints that press for bands that leave a command in no band. What
+a person driving with it should do is in `warehouse_bringup`'s README.
 
 **Why a table without a verdict.** The owner chose not to have a checker tool (plan Q4 (c)).
 What decides whether the fields are right is the robot: the safety scenarios of stages S8a
@@ -350,9 +359,13 @@ shows the reasoning behind the polygons and how much room each one has, so a cha
 `robot.yaml`, `controllers.yaml` or the fields can be read at a glance. It always exits 0 once it
 has printed the table, whatever the spares; it exits 1 only when it cannot read a file. The model
 reproduces the plan's `sweep_check.py --reaction 0.25` exactly, and the comments in
-`nav2_params.yaml` quote its needs. Its precision is about 1 mm:
-with 1 ms steps, three of the needs in the table grow by 1 mm (`fast`'s rear to -0.370,
-`catch_all`'s front to 1.184 and its sides to 0.871). So the spares under 1 mm, at the rear of
+`nav2_params.yaml` quote its needs. One difference since the goal-end stage: the plan's script
+spreads its 7 x 7 commands over the band itself, the tool over the band cut to the base's
+limits, so for `catch_all` (then -1.25 … 1.25 m/s) the commands differ, and its front need is
+1.1829 m instead of 1.1833 and its rear -0.5508 instead of -0.5506; to the millimetre the table
+is the same. Its precision is about 1 mm: with 1 ms steps, two of the needs in the table grow by
+1 mm (`fast`'s rear to -0.370 and `catch_all`'s sides to 0.871), and `catch_all`'s front by
+0.6 mm (1.1835). So the spares under 1 mm, at the rear of
 `aisle` and `fast` and at the sides of `fast`, are within the model's precision. Those two rear
 needs are little more than the outline's own rear plus the margin, 0.32 + 0.05 m.
 

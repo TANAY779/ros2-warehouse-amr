@@ -1091,9 +1091,10 @@ S6b, on a fresh launch, then `evaluate_navigation --allowed-failures 1`. Nothing
   recoveries each). The back-and-forth did not come back, but its cause did not change; see the
   open point below.
 
-**Open point: turning back and forth at the goal.** Still the owner's decision; S6c only
-measured it. From the bags of the three runs of goals 1-20 with the zones (S6b, S6b's check run
-and S6c), counted from the moment the ground-truth centre first came within 0.20 m of the goal:
+**Open point: turning back and forth at the goal** (accepted in the goal-end stage, option (e):
+[below](#measured-at-the-goal-end-goal-end-stage)). S6c only measured it. From the bags of the
+three runs of goals 1-20 with the zones (S6b, S6b's check run and S6c), counted from the moment
+the ground-truth centre first came within 0.20 m of the goal:
 
 | Goal | Run | Speed at 0.20 m | Then until the goal ended | Turning in place | Turn reversals | Recoveries | End error |
 |---|---|---|---|---|---|---|---|
@@ -1251,6 +1252,143 @@ Both passed every check. No tuned value or limit changed.
   (Gazebo, `nav2_container` and `filter_container` each used 4-8 % more, `filter_container`
   too, which S8a did not touch). The repeat also ran hotter: package 92 °C on average, clocks
   2.9 and 2.2 GHz against 3.0-3.1 and 2.3-2.4.
+
+### Measured at the goal end (goal-end stage)
+
+The goal-end stage (2026-12-06) tried option (a) against the turning back and forth at the goal,
+the open point [above](#measured-after-the-clear-fixes-stage-s6c): the Rotation Shim's
+`rotate_to_heading_once: true`. Why the shim does it, and what the setting changes, with Nav2's
+source lines, is in the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#the-shim-checks-every-new-path-goal-end-stage).
+The same stage widened `catch_all`'s band to every command
+([The safety fields](../warehouse_navigation/README.md#the-safety-fields)); Nav2's commands never
+reach that band, so it does not show in these runs. Everything ran headless at 1 ms, under the
+performance profile, each run on a fresh launch.
+
+**How an episode is counted**, fixed before the runs with the setting and used for every bag:
+from the moment the ground-truth centre first comes within 0.20 m of the goal until the goal's
+first final status, either the controller failed (`controller_server`'s `[follow_path]
+[ActionServer] Aborting handle.`, each time here after the progress checker's `Failed to make
+progress`; that is what starts the tree's recovery), or the robot reversed its turn in place 2 or
+more times. Turning in place is ground-truth speed under 0.05 m/s with the yaw rate over
+0.1 rad/s, and a reversal is a change of the yaw rate's sign between two such samples, as S7
+counted. Nav2's own recovery count is not used: it also counts each costmap clear.
+
+**Before.** The 10 runs of goals 1-20 with the zones, from their bags (S8a check is S8a's
+independent check run). Speed at 0.20 m, then the time until the goal ended:
+
+| Run | Goal 2 | Goal 7 |
+|---|---|---|
+| S6b | 0.36 m/s, 15.2 s, 4 reversals, 1 failure: **episode** | 0.07 m/s, 11.7 s, 2 reversals, 1 failure: **episode** |
+| S6b check | 0.59 m/s, 3.3 s | 0.08 m/s, 4.2 s |
+| S6c | 0.58 m/s, 3.2 s | 0.08 m/s, 5.5 s, 1 reversal |
+| S6c check | 0.63 m/s, 3.2 s | 0.09 m/s, 10.1 s, 2 reversals, 1 failure: **episode** |
+| S7 | 0.71 m/s, 3.4 s | 0.07 m/s, 4.1 s |
+| S7 check | 0.62 m/s, 3.3 s | 0.08 m/s, 4.5 s |
+| S7 with the scans | 0.05 m/s, 16.5 s, 6 reversals, 1 failure: **episode** | 0.07 m/s, 4.2 s |
+| S8a | 0.05 m/s, 9.9 s, 3 reversals, 1 failure: **episode** | 0.07 m/s, 3.9 s |
+| S8a repeat | 0.68 m/s, 3.3 s | 0.09 m/s, 4.6 s |
+| S8a check | 0.63 m/s, 3.1 s | 0.09 m/s, 7.1 s, 2 reversals: **episode** |
+
+6 episodes in 5 of the 10 runs, none at another goal. Goal 2 had one each time it came in slowly
+(3 of 3) and never when it came in at 0.58-0.71 m/s (0 of 7). To meet goals 2 and 7 more often, a
+targeted run drove goals 6 and 7 alternately 8 times each, then goals 1 and 2 alternately 6 times
+each (28 goals from a `--goal-set` file). Before the change, 28 of 28 succeeded with 3 episodes:
+goal 7 in 1 of 8 (0.10 m/s, then 11.5 s, 2 reversals, 1 failure), goal 2 in 1 of 6 (its only slow
+approach, 0.04 m/s, then 10.2 s, 5 reversals, 1 failure), and goal 6, which comes in slowly from
+goal 7's side, in 1 of 8 (0.11 m/s, then 9.0 s, 2 reversals, 1 failure). Goal 1: 0 of 6.
+
+**With `rotate_to_heading_once: true`**, goals 1-20 in four runs (two of them void, below) and the
+targeted run once, each on a fresh launch, against the runs before it with the same robot
+(revision C, since S7). The failures are the progress checker's `Failed to make progress`; the
+STOPs are the collision monitor's:
+
+| Run | Episodes | Goal time | Held command age p99.9 / max | End error mean / max | Yaw error mean / max | Failures | STOPs | RTF (worst 10 s) | Cores |
+|---|---|---|---|---|---|---|---|---|---|
+| Before: S7 | 0 | 600.6 s | 0.082 / 0.082 s | 0.062 / 0.131 m | 0.027 / 0.069 rad | 0 | 5 | 1.000 (0.995) | 4.15 |
+| S7 check | 0 | 602.8 s | 0.082 / 0.082 s | 0.064 / 0.129 m | 0.027 / 0.063 rad | 0 | 4 | 1.000 (0.997) | 4.15 |
+| S7 with the scans | 1 | 613.3 s | 0.082 / 0.083 s | 0.065 / 0.142 m | 0.029 / 0.062 rad | 1 | 4 | 0.999 (0.993) | 4.27 |
+| S8a | 1 | 604.3 s | 0.082 / 0.085 s | 0.069 / 0.139 m | 0.031 / 0.060 rad | 1 | 4 | 0.998 (0.991) | 4.34 |
+| S8a repeat | 0 | 598.5 s | 0.082 / 0.083 s | 0.056 / 0.114 m | 0.031 / 0.073 rad | 0 | 5 | 0.992 (0.734) | 4.40 |
+| S8a check | 1 | 600.5 s | 0.082 / 0.082 s | 0.059 / 0.131 m | 0.033 / 0.058 rad | 0 | 4 | 1.000 (0.994) | 4.31 |
+| **With the setting: run 1** | 0 | 603.4 s | 0.082 / 0.083 s | 0.065 / 0.148 m | 0.029 / 0.077 rad | 0 | 4 | 0.998 (0.974) | 4.45 |
+| **Run 2** | 0 | 599.3 s | 0.082 / 0.082 s | 0.052 / 0.113 m | 0.029 / 0.069 rad | 0 | 3 | 0.999 (0.994) | 4.33 |
+| Run 3, void | 0 | 603.0 s | 0.082 / 0.091 s | 0.059 / 0.141 m | 0.034 / 0.090 rad | 0 | 4 | 0.995 (0.937) | 4.54 |
+| Run 3 again, void | 0 | 607.2 s | 0.091 / 0.179 s | 0.065 / 0.120 m | 0.032 / 0.055 rad | 0 | 4 | 0.996 (0.919) | 4.39 |
+| Targeted, before | 3 | 926.6 s | 0.082 / 0.083 s | 0.098 / 0.142 m | 0.030 / 0.061 rad | 3 | 0 | 0.997 (0.978) | 4.33 |
+| **Targeted, with the setting** | 3 | 951.9 s | 0.082 / 0.083 s | 0.096 / 0.146 m | 0.029 / 0.065 rad | 3 | 0 | 0.997 (0.965) | 4.59 |
+
+In every run every goal succeeded, and there was no keepout entry, no command or speed over a
+zone's cap and no `Velocity is not covered`. Runs 1 and 2 and the targeted runs passed 9 of 9
+checks, with no held command older than 0.15 s. Two runs are void, because other work on the
+laptop slowed the simulation:
+
+- Run 3: from 12:34:40 to 12:35:50 other work used 1.8-4.8 cores, the clock fell to
+  1.75-1.97 GHz, and the RTF fell to 0.937 over 10 s. It was run again on a fresh launch.
+- Run 3 again: at 13:00:28 other work used 3.6 cores for a few seconds (RTF 0.800 over 2 s,
+  0.919 over 10 s), during goal 7. The held command age reached 0.164-0.179 s three times, past
+  the base's 0.15 s timeout, the base braked once, and two checks failed (7 of 9). A void run is
+  repeated once, so it was not run a fourth time.
+
+Neither void run had an episode; the numbers below come from runs 1 and 2 and the targeted run.
+
+- **Goals 1-20:** no episode in runs 1 and 2. Goal 2 came in fast each time (0.52 and 0.66 m/s,
+  in the void runs 0.69 and 0.55), so these runs did not meet its slow case. Goal 7 came in at
+  0.10 m/s and ended 9.7 and 4.2 s later: in run 1, 6.8 s of it turning in place with one
+  reversal, one short of an episode.
+- **Targeted run:** 3 episodes, as many as before: goal 7 in 1 of 8 (in at 0.06 m/s, then 20.2 s,
+  3 reversals, 1 failure), goal 6 in 2 of 8 (11.4 and 11.1 s, 2 reversals and 1 failure each),
+  goal 2 in 0 of 6 and goal 1 in 0 of 6. By ground truth, in each episode the shim's turn to the
+  goal's heading and RPP's arc back towards the goal point took turns until the progress checker
+  failed. At goal 7 the robot had stopped 0.162 m from the goal, and after the failure RPP drove
+  a forward loop out to 0.744 m from the goal and back. Goal 2's slowest approach (0.21 m/s)
+  took 14.6 s without an episode, because it looped instead: the robot stopped 0.187 m from the
+  goal, turned to the goal's heading, which left the goal behind it, and RPP drove it forward out
+  to 0.654 m from the goal and back (10 s, at up to 0.25 m/s); moving that far kept the progress
+  checker content. Two of the three episodes (goal 6) came while the rest of the laptop used under
+  0.4 cores, at an RTF of 0.998-1.000, so they are not an effect of load. The run took 25.3 s
+  longer than before (951.9 against 926.6 s): its three episodes and goal 2's loop took 57.3 s
+  from 0.20 m, against 30.7 s for the three episodes before.
+- **Load and heat:** runs 1 and 2 and the targeted run used 4.33-4.59 cores, against 4.15-4.40
+  before, with the package at about 95 °C on average (98 °C at most). The setting itself only
+  compares two poses per new path.
+
+**What else it changes.** With the setting, a path to the same goal that points away from the
+robot goes to RPP, which never turns in place here. To see that, a run sent the robot from its
+spawn to `pick_4_07` and back, 4 times with the setting true and 4 times false (set on the running
+controller server between goals; the shim reads it at once). Each time, once the robot drove at
+0.9 m/s, teleop turned it in place on `cmd_vel_teleop` (1.0 rad/s for 3.2 s, about 180°), and
+twist_mux handed back to Nav2 0.5 s after the last teleop command:
+
+| Setting | Nav2's first command after the handback | Until the robot faced the goal again (45°) | Distance to the goal grew | Goal, after the handback |
+|---|---|---|---|---|
+| `true` (4 trials) | 0.52-0.55 m/s forward, 0.40 rad/s | 3.1-3.7 s, driving a forward loop of 0.72-1.01 m at up to 0.25-0.41 m/s, as far as 0.54-0.79 m from where teleop left it | 0.36-0.62 m | succeeded, 44.1-51.2 s |
+| `false` (4 trials) | 0 m/s, 0.87-1.00 rad/s: the shim turns in place | 2.8-2.9 s, turning in place, 0.00 m from where teleop left it | 0.00 m | succeeded, 44.9-50.0 s |
+
+**Decision: (e), the turning back and forth at the goal is accepted.** Option (a) did not give 0
+episodes in every run: the targeted run had 3, as many as without it, because each new path still
+resets the shim's check of the goal's position whatever the setting (line 398, with no parameter
+for it). And it made Nav2 drive forward loops where the shim turned the robot in place before
+(table above). The setting stays false, Nav2's default. Options (b) and (c) were not tried (they
+loosen the goal tolerance or retune Phase 3a's controller), and (d) has no clean form in Nav2 1.3.13
+([`warehouse_navigation` README](../warehouse_navigation/README.md#the-shim-checks-every-new-path-goal-end-stage)).
+What accepting it costs, from the 10 runs before: in 5 of them goal 2 or goal 7 (both, in S6b)
+took 3-13 s longer from 0.20 m than the median of the same goal's other ends (3.3 s for goal 2,
+4.2 s for goal 7), and 5 of the 6 episodes had one progress-checker failure, followed by the
+tree's clear of the local costmap. Every goal still succeeded, and the end error stayed within the
+goal checker's tolerance as AMCL sees it: 0.092-0.139 m by ground truth in the episodes, against
+0.069-0.142 m at the other goal-2 and goal-7 ends.
+
+**The final configuration**, the setting false again and `catch_all` with no bounds, goals 1-20
+on a fresh launch: every goal succeeded and 9 of 9 checks passed, in 600.7 s. No episode: goal 2
+came in at 0.61 m/s and goal 7 at 0.09 m/s, and they ended 3.2 and 4.2 s later. Held command age
+p99.9 0.082 s, max 0.083 s; end error 0.061 / 0.133 m and 0.030 / 0.059 rad (mean / max); no
+failure; 4 STOPs, at goals 12, 14, 16 and 19, where the runs before stopped; no keepout entry, no
+command or speed over a cap, no `Velocity is not covered`; RTF 1.000 (0.998 over the worst 10 s).
+The rest of the laptop used 0.10 cores on average and never 1.0, and the run used 4.14 cores, as
+S7's two runs did (4.15). The package averaged 89 °C and the P-cores 3.08 GHz, against about
+95 °C and 2.44-2.77 GHz in the runs with the setting; since the setting adds only a pose
+comparison, their 4.33-4.59 cores most likely came with the heat.
 
 ## Safety scenarios
 

@@ -105,6 +105,14 @@ controller_server:
       max_angular_accel: 2.5
       simulate_ahead_time: 1.0       # s, default: the turn is checked for collisions this far ahead
       rotate_to_goal_heading: true   # default false: the shim also owns the last turn, to the goal's heading
+      # rotate_to_heading_once stays false (the default): every new path, so every replan of the
+      # tree (once a second), makes the shim check the path's direction and turn in place when it
+      # points more than 45° away. Near the goal the point it checks is the goal itself, and after
+      # a slow approach the robot can turn back and forth there until the progress checker fails;
+      # accepted. true was tried in the goal-end stage (2026-12-06): the turning stayed (each new
+      # path still resets the shim's check of the goal's position), and a path to the same goal
+      # that started behind the robot went to RPP, which drove it round in a forward loop. See the
+      # warehouse_navigation README, "The shim checks every new path".
       closed_loop: true              # default
       # Regulated Pure Pursuit, the primary controller: start values, measured in S3b and S4;
       # the stall fix after S3b changed three of them (below).
@@ -496,18 +504,20 @@ collision_monitor:
         theta_min: -1.0
         theta_max: 1.0
         points: "[[1.00, 0.55], [1.00, -0.55], [-0.37, -0.55], [-0.37, 0.55]]"
-      # Every other command the base can carry out: teleop turning faster than 1.0 rad/s while
-      # driving, or driving faster than 1.0 m/s, or reversing faster than 0.3 m/s. The band
-      # reaches a little past the base's limits, so that the commands the base clamps fall in
-      # it, and the field is sized for the clamped commands: straight at 1.2 m/s 0.32 + 0.30 +
-      # 0.48 + 0.05 = 1.15 m, back at 0.3 m/s 0.475 m. Need, turning at up to 2.0 rad/s: front
-      # 1.183, rear -0.551, sides 0.870. In a 1.6 m pick aisle (0.80 m to each face) it stops
-      # the robot, by design. A command beyond 1.25 m/s or 2.05 rad/s is in no band.
+      # Every other command, however large: teleop turning faster than 1.0 rad/s while driving,
+      # or driving faster than 1.0 m/s, or reversing faster than 0.3 m/s. The band has no
+      # bounds (YAML's .inf is infinity), so no command is ever in no band:
+      # teleop_twist_keyboard raises its speed and turn by 10 % per key press without a limit,
+      # and any finite band runs out after enough presses. The base clamps every command to
+      # -0.3 … 1.2 m/s and ±2.0 rad/s, so the field is sized for the clamped commands: straight
+      # at 1.2 m/s 0.32 + 0.30 + 0.48 + 0.05 = 1.15 m, back at 0.3 m/s 0.475 m. Need, turning at
+      # up to 2.0 rad/s: front 1.183, rear -0.551, sides 0.870. In a 1.6 m pick aisle (0.80 m
+      # to each face) it stops the robot, by design.
       catch_all:
-        linear_min: -1.25
-        linear_max: 1.25
-        theta_min: -2.05
-        theta_max: 2.05
+        linear_min: -.inf
+        linear_max: .inf
+        theta_min: -.inf
+        theta_max: .inf
         points: "[[1.19, 0.88], [1.19, -0.88], [-0.56, -0.88], [-0.56, 0.88]]"
     # The puck at 0.34 m and the corner lidars at 0.17 m (Rev C). A field counts the points of
     # all three together against min_points. Each source must stay fresh: one scan older than

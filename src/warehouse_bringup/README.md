@@ -598,16 +598,20 @@ collision monitor, which picks a stop field by the command
 - `q` raises speed and turn by 10 % per press, `w` only speed, `e` only turn, with no limit; `z`,
   `x` and `c` lower them by 10 %. One press of `q` or `e` makes `u` and `o` turn at 1.1 rad/s
   while driving, which selects `catch_all`, the field that stops the robot in a pick aisle.
-- After the 8th press of `e` or `q` (turn 2.14 rad/s), or the 15th of `w` from 0.3 m/s (the 10th
-  from 0.5 m/s, 1.30 m/s), a key's command lies beyond every field's band (1.25 m/s,
-  2.05 rad/s). The monitor then keeps the field of the command before, and warns
-  `Velocity is not covered by any of the velocity polygons` every 2 s, while the base drives at up
-  to its 1.2 m/s and 2.0 rad/s. That field may be one for a slower command, such as `rotate`,
-  0.485 m round the robot, where 1.2 m/s needs 1.18 m ahead.
+- However often you press them, every command still selects a band: `catch_all` takes every
+  command that no smaller band takes, with no upper bound (since the goal-end stage,
+  2026-12-06). The base clamps the command to its 1.2 m/s and 2.0 rad/s, and `catch_all`'s
+  field, 1.19 m ahead and 0.88 m to each side, is sized for those. Before, `catch_all` ended at
+  1.25 m/s and 2.05 rad/s: after the 8th press of `e` or `q` (turn 2.14 rad/s), or the 15th of
+  `w` from 0.3 m/s (the 10th from 0.5 m/s, 1.30 m/s), a key's command selected no band. The
+  monitor then kept the field of the command before, such as `rotate`'s 0.485 m round the robot,
+  where 1.2 m/s needs 1.18 m ahead, and warned `Velocity is not covered by any of the velocity
+  polygons` every 2 s.
 
 So, while Nav2 runs, keep `-p speed:=0.3`, do not press `q`, `w` or `e`, and use the teleop
-window when you can: it caps speed itself. The fields are not widened for teleop_twist_keyboard;
-the project's own teleop is the window.
+window when you can: it caps speed itself. Faster commands are covered now, but `catch_all`'s
+field stops the robot in a pick aisle, and on open floor the robot then drives at up to 1.2 m/s.
+The project's own teleop is the window.
 
 It reads characters from the terminal, so it needs no desktop, but it never sees a key release:
 it publishes one command per key event and nothing when you let go, so each command drives the

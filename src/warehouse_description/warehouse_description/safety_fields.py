@@ -27,11 +27,12 @@ velocity_fields. This prints four parts:
    through robot_config's sweep model, next to the polygon and the spare on each side. Then each
    band's points as the file gives them: check H10 (warehouse_navigation's README) compares them
    with the running monitor's.
-3. The band that each command selects, for the commands of Nav2, of the base and of the teleop
-   window, and the commands that select none. The teleop window's commands reach the monitor
-   through twist_mux only while Nav2 runs, and then in its manual mode (0.3 m/s both ways).
+3. The band that each command selects, for the commands of Nav2, of the base, of the teleop
+   window and any command at all (teleop_twist_keyboard has no limit), and the commands that
+   select none. The teleop window's commands reach the monitor through twist_mux only while Nav2
+   runs, and then in its manual mode (0.3 m/s both ways).
 4. teleop_twist_keyboard: the band each of its keys selects, and the press of q, w or e after
-   which a key's command is in no band.
+   which a key's command is in no band, if any press does.
 
 It is a table without a verdict (plan Q4 (c)): the safety scenarios of stages S8a and S8b are
 the verdict. It reads files only, starts no ROS node, and exits 0 once it has printed the
@@ -274,15 +275,25 @@ def coverage(bands, linear, angular):
 
     The monitor takes the first band that contains the command, bounds included. The bands'
     bounds cut the range into cells: each bound, and each gap between two bounds, on each axis.
-    One command per cell tests it, which is exact for rectangles. The parts in no band come
-    back as ((v_low, v_high), (w_low, w_high)) rectangles of neighbouring cells; an edge of
-    such a part may itself lie in a band.
+    One command per cell tests it, which is exact for rectangles. A range or a bound may be
+    infinite (-inf, inf). The parts in no band come back as ((v_low, v_high), (w_low, w_high))
+    rectangles of neighbouring cells; an edge of such a part may itself lie in a band.
     """
+    def between(a, b):
+        """Return a command inside the gap from a to b, also when a or b is infinite."""
+        if math.isinf(a) and math.isinf(b):
+            return 0.0
+        if math.isinf(a):
+            return b - 1.0
+        if math.isinf(b):
+            return a + 1.0
+        return (a + b) / 2
+
     def cells(low, high, bounds):
         """Return (a command, its cell's low end, high end) for each cell, in order."""
         values = sorted({low, high} | {b for b in bounds if low < b < high})
         samples = [(value, value, value) for value in values]
-        samples += [((a + b) / 2, a, b) for a, b in zip(values, values[1:])]
+        samples += [(between(a, b), a, b) for a, b in zip(values, values[1:])]
         return sorted(samples)
 
     v_bounds = [bound for band in bands for bound in band.linear]
@@ -464,7 +475,7 @@ def print_points(bands):
 
 
 def print_coverage(base, monitor):
-    """Print, for the commands of Nav2, the base and the teleop window, the bands they select."""
+    """Print, for the commands of Nav2, the base, the teleop window and any command, the bands."""
     bands = monitor.bands
     print('\nThe band each command selects: the first that contains it, bounds included.')
     base_angular = (base.min_angular_velocity, base.max_angular_velocity)
@@ -480,7 +491,10 @@ def print_coverage(base, monitor):
             ('the base (every command it carries out)',
              (base.min_velocity, base.max_velocity), base_angular),
             ('the teleop window in its manual mode, while Nav2 runs', teleop_linear,
-             base_angular)):
+             base_angular),
+            # teleop_twist_keyboard: no limit of its own (print_keyboard()).
+            ('any command (teleop_twist_keyboard after any number of presses)',
+             (-math.inf, math.inf), (-math.inf, math.inf))):
         selected, uncovered = coverage(bands, linear, angular)
         print(f'  {name}: v {_span(*linear)} m/s, ω {_span(*angular)} rad/s')
         print(f'    selects {", ".join(selected) or "no band"}')
@@ -533,8 +547,13 @@ def print_keyboard(base, bands):
             cells.append(f'{v:5.2f} {turn:>5}  {", ".join(names):<20}')
         print(f'    {" ".join(row):<6}' + ''.join(f'{cell:<33}' for cell in cells).rstrip())
     print(f'    Each press of w multiplies speed by {KEYBOARD_STEP:g}, of e turn, of q both, '
-          'without a limit. The first\n    press after which a key\'s command is in no band, '
-          'and speed and turn then:')
+          'without a limit.')
+    if not coverage(bands, (-math.inf, math.inf), (-math.inf, math.inf))[1]:
+        print('    After any number of presses of q, w or e, in no band: none (the bands take '
+              'every command:\n    any command, above).')
+        return
+    print("    The first press after which a key's command is in no band, and speed and turn "
+          'then:')
     for speed in speeds:
         found = []
         for key, steps in (('w', (KEYBOARD_STEP, 1.0)), ('e', (1.0, KEYBOARD_STEP)),

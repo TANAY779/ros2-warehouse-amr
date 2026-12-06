@@ -373,15 +373,21 @@ class RobotConfig:
         Return the Extents that a stop field for one band of commands must cover.
 
         ``linear`` and ``angular`` are the band's (min, max) of v [m/s] and w [rad/s], bounds
-        included. The need is the outline swept by BAND_SAMPLES x BAND_SAMPLES commands spread
-        evenly over the band (swept_extents()), grown by the safety section's stop margin.
+        included; a bound may be infinite. The base carries out every command clamped to its
+        limits (Base.clamp()), so a band is first cut to the base's limits: the commands beyond
+        them sweep what the limits sweep. The need is the outline swept by BAND_SAMPLES x
+        BAND_SAMPLES commands spread evenly over the band so cut (swept_extents()), grown by the
+        safety section's stop margin.
         """
         def samples(low, high):
             return [low + (high - low) * i / (BAND_SAMPLES - 1) for i in range(BAND_SAMPLES)]
 
+        def cut(band, low, high):
+            return tuple(min(max(bound, low), high) for bound in band)
+
         swept = None
-        for v in samples(*linear):
-            for w in samples(*angular):
+        for v in samples(*cut(linear, base.min_velocity, base.max_velocity)):
+            for w in samples(*cut(angular, base.min_angular_velocity, base.max_angular_velocity)):
                 extents = self.swept_extents(base, v, w)
                 swept = extents if swept is None else swept.union(extents)
         return swept.grown(self.safety.stop_margin)
