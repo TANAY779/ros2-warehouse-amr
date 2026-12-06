@@ -214,6 +214,30 @@ ros2 run warehouse_description safety_fields
 # --robot, --controllers, --nav2-params: read a copy of a file instead of the installed one
 ```
 
+After the files and the inputs it prints five parts: the scans the monitor reads, the bands with
+their needs, each band's points as configured, the bands that commands select, and the bands
+that teleop_twist_keyboard's keys select.
+
+**The sources** (since stage S8a). The monitor's `observation_sources`, each matched by its topic
+to a lidar of `robot.yaml`:
+
+```text
+  source     topic           timeout  lidar            x, y [m]      plane   view             range
+  puck       scan              0.5 s  lidar_front      +0.25, +0.00  0.34 m  all round        0.1 … 20 m
+  corner_fl  scan_corner_fl    0.5 s  lidar_corner_fl  +0.29, +0.21  0.17 m  -87° … 177°      0.05 … 10 m
+  corner_rr  scan_corner_rr    0.5 s  lidar_corner_rr  -0.29, -0.21  0.17 m  93° … 357°       0.05 … 10 m
+  Lidars of robot.yaml that no source reads: none.
+  A body less than 0.17 m tall crosses no scan plane: the monitor cannot see it.
+  A body at least 0.17 m but less than 0.34 m tall crosses only the plane of scan_corner_fl, scan_corner_rr.
+```
+
+`plane` is the height of the scan above the floor. `view` gives the angles each lidar sees,
+counter-clockwise from straight ahead, measured at the lidar: the corner lidars see 264° each,
+and their views overlap at the two corners without a lidar. A source whose topic no lidar
+publishes is listed as such; it would stop the robot for good, as a scan that never arrives is
+always too old (`invalid source`). A lidar that no source reads is listed too: the monitor would
+not see what only that lidar sees.
+
 **The model** (`robot_config`'s `field_need()`, the plan's `sweep_check.py`). An obstacle
 appears. The command (v, ω) holds for the reaction time, then the base brakes v and ω to zero,
 each at its own deceleration. The outline's corners are moved in steps of 2 ms, and the extents
@@ -238,7 +262,7 @@ and the extents are grown by the stop margin. Each input and the file it comes f
 ```text
                                              need                   polygon                spare
  #  band       v [m/s]        ω [rad/s]       front    rear    |y|   front    rear    |y|   front    rear    |y|
- 1  rotate     -0.05 … 0.05   -2.05 … 2.05    radius 0.463           radius 0.480           radius 0.017
+ 1  rotate     -0.05 … 0.05   -2.05 … 2.05    radius 0.463           radius 0.481           radius 0.018
  2  reverse    -0.30 … -0.05  -1.00 … 1.00    0.427  -0.542  0.417   0.430  -0.550  0.420   0.003   0.008  0.003
  3  slow       0.05 … 0.30    -1.00 … 1.00    0.542  -0.427  0.417   0.550  -0.430  0.420   0.008   0.003  0.003
  4  aisle      0.30 … 0.50    -1.00 … 1.00    0.642  -0.370  0.441   0.650  -0.370  0.450   0.008   0.000  0.009
@@ -257,8 +281,27 @@ and the extents are grown by the stop margin. Each input and the file it comes f
 - `rotate` is not a rectangle but a 24-sided polygon round the circle a robot standing or
   turning in place keeps clear, the corner radius plus the rotation margin, 0.48 m (plan §2.6).
   For it the table gives radii: the farthest the sweep reaches from `base_footprint`, and the
-  nearest side of the polygon (0.4796 m; its corners are 0.484 m out). A line under the table
-  repeats that circle.
+  nearest side of the polygon (0.4806 m; its corners are 0.485 m out). A line under the table
+  repeats that circle and says whether the polygon holds all of it. Until stage S8a the corners
+  stood 0.484 m out, and that line read `Its polygon's sides are 0.4796 m from base_footprint
+  at the nearest, so the circle reaches 0.4 mm past them.`; now it reads `... 0.4806 m ... so it
+  holds the whole circle.`
+
+**The points as configured** (since stage S8a): each band's `points` string, as YAML hands it to
+the monitor (the lines of the `rotate` string joined with single spaces). Check H10 in
+`warehouse_navigation`'s README reads the same parameters back from the running monitor with
+`ros2 param get`, and each must be equal to this line, character for character:
+
+```text
+  rotate: [[0.485, 0.000], [0.468, 0.126], [0.420, 0.243], [0.343, 0.343], [0.243, 0.420], ...
+  reverse: [[0.43, 0.42], [0.43, -0.42], [-0.55, -0.42], [-0.55, 0.42]]
+  slow: [[0.55, 0.42], [0.55, -0.42], [-0.43, -0.42], [-0.43, 0.42]]
+  aisle: [[0.65, 0.45], [0.65, -0.45], [-0.37, -0.45], [-0.37, 0.45]]
+  fast: [[1.00, 0.55], [1.00, -0.55], [-0.37, -0.55], [-0.37, 0.55]]
+  catch_all: [[1.19, 0.88], [1.19, -0.88], [-0.56, -0.88], [-0.56, 0.88]]
+```
+
+(`rotate` is shortened here: it is one line of 406 characters, its 24 corners.)
 
 The last part lists, for three sets of commands, the bands they select and the commands that
 fall in no band. For such a command the monitor keeps the previous field and warns. The sets are
@@ -274,13 +317,40 @@ twist_mux straight to the base, with no monitor running. The window's two speeds
 `warehouse_bringup`, which holds the window, depends on this package, so this package cannot
 read them from there.
 
+**teleop_twist_keyboard** (since stage S8a). Jazzy's keyboard teleop (2.4.1) is not part of this
+project, but `warehouse_bringup`'s README shows how to point it at `cmd_vel_teleop`, so while Nav2
+runs its commands pass the monitor. It sends the key's factor times its `speed` and times its
+`turn`, with no limit of its own. The tool prints the band each of its keys selects, at the
+`speed:=0.3` that the bringup README advises and at its defaults:
+
+```text
+    keys  speed 0.3, turn 1.0 (advised)    speed 0.5, turn 1.0 (its defaults)
+    i      0.30  0.00  slow                 0.50  0.00  aisle
+    u o    0.30 ±1.00  slow                 0.50 ±1.00  aisle
+    j l    0.00 ±1.00  rotate               0.00 ±1.00  rotate
+    ,     -0.30  0.00  reverse             -0.50  0.00  catch_all
+    . m   -0.30 ±1.00  reverse             -0.50 ±1.00  catch_all
+    Each press of w multiplies speed by 1.1, of e turn, of q both, without a limit. The first
+    press after which a key's command is in no band, and speed and turn then:
+      from speed 0.3: w the 15th (1.253, 1.000); e the 8th (0.300, 2.144); q the 8th (0.643, 2.144)
+      from speed 0.5: w the 10th (1.297, 1.000); e the 8th (0.500, 2.144); q the 8th (1.072, 2.144)
+```
+
+At its defaults its reverse keys ask for 0.5 m/s and select `catch_all`; the base reverses at
+its 0.3 m/s, for which `catch_all`'s rear is sized, but the field's sides, 0.88 m out, stop the
+robot in a pick aisle. Past the presses above a key's command is in no band, and the monitor then
+keeps the field of the command before while the base drives at up to 1.2 m/s and 2.0 rad/s. The
+`rotate` field, for one, reaches 0.485 m, where 1.2 m/s needs 1.183 m ahead. The bands stay as
+they are; what a person driving with it should do is in `warehouse_bringup`'s README.
+
 **Why a table without a verdict.** The owner chose not to have a checker tool (plan Q4 (c)).
 What decides whether the fields are right is the robot: the safety scenarios of stages S8a
 (turning in place next to a post) and S8b (stopping for boxes), measured in Gazebo. The table
 shows the reasoning behind the polygons and how much room each one has, so a change to
 `robot.yaml`, `controllers.yaml` or the fields can be read at a glance. It always exits 0 once it
 has printed the table, whatever the spares; it exits 1 only when it cannot read a file. The model
-reproduces the plan's `sweep_check.py --reaction 0.25` exactly. Its precision is about 1 mm:
+reproduces the plan's `sweep_check.py --reaction 0.25` exactly, and the comments in
+`nav2_params.yaml` quote its needs. Its precision is about 1 mm:
 with 1 ms steps, three of the needs in the table grow by 1 mm (`fast`'s rear to -0.370,
 `catch_all`'s front to 1.184 and its sides to 0.871). So the spares under 1 mm, at the rear of
 `aisle` and `fast` and at the sides of `fast`, are within the model's precision. Those two rear

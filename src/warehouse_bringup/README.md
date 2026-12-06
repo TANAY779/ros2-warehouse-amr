@@ -584,6 +584,31 @@ ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -r __ns:=/robot1
 - It has no manual mode and no reverse cap. While Nav2 runs, start it with `-p speed:=0.3`, so
   it drives at the manual mode's 0.3 m/s (its default is 0.5 m/s), and do not raise it.
 
+**What the collision monitor makes of it** (stage S8a). While Nav2 runs, its commands pass the
+collision monitor, which picks a stop field by the command
+([warehouse_navigation README](../warehouse_navigation/README.md#the-safety-fields)).
+`ros2 run warehouse_description safety_fields` prints the field each key selects:
+
+| Keys | `-p speed:=0.3` | Its defaults, speed 0.5 and turn 1.0 |
+|---|---|---|
+| `i`, `u`, `o` (forward) | `slow` | `aisle` |
+| `j`, `l` (turn in place) | `rotate` | `rotate` |
+| `,`, `.`, `m` (backward) | `reverse` | `catch_all`: the base reverses at its 0.3 m/s, but the field's sides, 0.88 m out, stop the robot in a 1.6 m pick aisle |
+
+- `q` raises speed and turn by 10 % per press, `w` only speed, `e` only turn, with no limit; `z`,
+  `x` and `c` lower them by 10 %. One press of `q` or `e` makes `u` and `o` turn at 1.1 rad/s
+  while driving, which selects `catch_all`, the field that stops the robot in a pick aisle.
+- After the 8th press of `e` or `q` (turn 2.14 rad/s), or the 15th of `w` from 0.3 m/s (the 10th
+  from 0.5 m/s, 1.30 m/s), a key's command lies beyond every field's band (1.25 m/s,
+  2.05 rad/s). The monitor then keeps the field of the command before, and warns
+  `Velocity is not covered by any of the velocity polygons` every 2 s, while the base drives at up
+  to its 1.2 m/s and 2.0 rad/s. That field may be one for a slower command, such as `rotate`,
+  0.485 m round the robot, where 1.2 m/s needs 1.18 m ahead.
+
+So, while Nav2 runs, keep `-p speed:=0.3`, do not press `q`, `w` or `e`, and use the teleop
+window when you can: it caps speed itself. The fields are not widened for teleop_twist_keyboard;
+the project's own teleop is the window.
+
 It reads characters from the terminal, so it needs no desktop, but it never sees a key release:
 it publishes one command per key event and nothing when you let go, so each command drives the
 robot for 0.15 s before it brakes. Measured in Gazebo on 2026-11-06, at its 0.5 m/s and

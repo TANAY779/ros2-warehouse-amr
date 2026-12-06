@@ -396,6 +396,9 @@ should. In stage S7's four navigation runs (the See-it drive and three runs of g
 happened 0 times, and the monitor stopped the robot for an obstacle only where it had stopped
 before the corner lidars
 ([warehouse_system_tests README](../warehouse_system_tests/README.md#measured-with-the-corner-lidars-stage-s7)).
+Stage S8a's two runs of goals 1-20 did the same: 0 times, and every stop for an obstacle came
+in the `fast` band, where the runs before had stopped
+([warehouse_system_tests README](../warehouse_system_tests/README.md#measured-with-the-safety-fields-stage-s8a)).
 
 **AMCL did as before.** AMCL still reads only `scan`, but Gazebo now renders two more lidars on
 the same laptop. So stage S7 drove Phase 2's acceptance route three times, as stage S4 did at
@@ -425,19 +428,73 @@ drives did not have yet. The RTF was 1.000 (0.999 over the worst 10 s).
 
 ### The safety fields
 
-The collision monitor has a stop field for each band of commanded speed (`velocity_fields` in
-`config/nav2_params.yaml`): `rotate` (standing or turning in place), `reverse`, `slow` (up to
-0.3 m/s), `aisle` (up to 0.5 m/s), `fast` (up to 1.0 m/s) and `catch_all`. Each, except the
-round `rotate`, is a rectangle round the footprint swept from the moment an obstacle appears
-until the robot stands, for a reaction time of 0.25 s and the base's braking at 1.5 m/s²,
-plus 5 cm (plan §3.4; the file's comments give each band's numbers). The rectangle's corners
-reach further than the sweep itself: the `slow` field's front corners lie 0.69 m from the
-centre, while its swept outline with the 5 cm reaches 0.55 m at most, in any direction. The
-monitor uses the first band that contains the command, so `rotate` comes first and
-`catch_all` last. Since stage S7 it reads three scans, the puck's and the two corner lidars'
-([below](#three-scans-revision-c)): a field counts their points together against `min_points`,
-and any one of them older than 0.5 s stops the robot. The active field is published on
-`/robot1/velocity_fields`.
+The collision monitor has a stop field for each band of commanded speed v and turn rate ω
+(`velocity_fields` in `config/nav2_params.yaml`). It uses the first band that contains the
+command, bounds included, so `rotate` comes first and `catch_all` last. Since stage S7 it reads
+three scans, the puck's and the two corner lidars' ([below](#three-scans-revision-c)): a field
+counts their points together against `min_points` (4), and any one of them older than 0.5 s
+stops the robot. The active field is published on `/robot1/velocity_fields`.
+
+**How big each field is** (plan §3.4, stage S8a). A field must hold everything the robot can
+still reach after an obstacle appears in it. So each field is the outline swept from that moment
+until the robot stands, for every command in its band as the base carries it out, plus 5 cm,
+rounded up to 1 cm. That makes each band as big as its fastest commands need. The sweep: the
+command holds for the reaction time of 0.25 s, then the base brakes v at 1.5 m/s²
+(`robot.yaml`) and ω at 3.0 rad/s² (`controllers.yaml`). The 0.25 s add up the waits on the way
+from a new obstacle to the brakes: up to 0.10 s until the next scan (10 Hz), up to 0.05 s until
+the next command reaches the monitor (20 Hz), 0.01-0.04 s while the monitor waits for the
+odometry transform, up to 0.01 s until the controller's next update, and a few ms of transport.
+That is about 0.21 s, and 0.04 s are left for jitter (plan P3-D29). Straight ahead the sweep is
+plan §2.6's stopping length from `base_footprint`, 0.32 + v × 0.25 + v² / (2 × 1.5) + 0.05 m.
+Turning at the same time swings the corners further out, so the need is larger than that:
+
+| # | Band | v [m/s] | ω [rad/s] | Straight ahead at the top speed | Need, with turning: front, rear, side | Polygon: front, rear, side |
+|---|---|---|---|---|---|---|
+| 1 | `rotate` | -0.05 … 0.05 | -2.05 … 2.05 | - | a circle of 0.463 | 24-gon, corners 0.485 out, sides 0.4806 at the nearest |
+| 2 | `reverse` | -0.30 … -0.05 | -1.0 … 1.0 | 0.475 back, at 0.3 | 0.427, -0.542, 0.417 | 0.43, -0.55, 0.42 |
+| 3 | `slow` | 0.05 … 0.30 | -1.0 … 1.0 | 0.475, at 0.3 | 0.542, -0.427, 0.417 | 0.55, -0.43, 0.42 |
+| 4 | `aisle` | 0.30 … 0.50 | -1.0 … 1.0 | 0.578, at 0.5 | 0.642, -0.370, 0.441 | 0.65, -0.37, 0.45 |
+| 5 | `fast` | 0.50 … 1.00 | -1.0 … 1.0 | 0.953, at 1.0 | 0.997, -0.369, 0.549 | 1.00, -0.37, 0.55 |
+| 6 | `catch_all` | -1.25 … 1.25 | -2.05 … 2.05 | 1.15 at 1.2, 0.475 back at 0.3 | 1.183, -0.551, 0.870 | 1.19, -0.56, 0.88 |
+
+Metres from `base_footprint`. What each band is for:
+
+- `rotate`, standing still or turning in place at up to the base's 2.0 rad/s. The sweep needs a
+  circle of 0.463 m: the corners' 0.40 m circle, 0.013 m of creep at 0.05 m/s, and the 5 cm. The
+  field is drawn bigger, round the circle a robot turning in place keeps clear (the corner
+  radius 0.40 m plus 0.08 m, plan §2.6), as a 24-gon with a corner every 15°. Its corners stand
+  0.485 m out, so its sides stay outside the 0.48 m circle, 0.4806 m out at the nearest. Until
+  stage S8a the corners stood 0.484 m out, and the sides came 0.4 mm inside the circle.
+- `reverse` and `slow`, up to 0.3 m/s: the base's reverse limit, the slow zones' speed and the
+  teleop window's manual mode.
+- `aisle`, up to 0.5 m/s, the pick aisles' speed. On a 1.6 m pick aisle's centreline it leaves
+  0.35 m to each face.
+- `fast`, up to 1.0 m/s, Nav2's top speed on the open floor.
+- `catch_all`, every other command the base can carry out: teleop turning faster than
+  1.0 rad/s while it drives, driving faster than 1.0 m/s, or reversing faster than 0.3 m/s. The
+  base clamps every command to -0.3 … 1.2 m/s and ±2.0 rad/s, so the field is sized for those.
+  The band reaches a little further (1.25 m/s, 2.05 rad/s), so that the commands the base clamps
+  fall in it. Its sides stand 0.88 m out, beyond the 0.80 m to the faces of a 1.6 m pick aisle,
+  so in a pick aisle it stops the robot, by design.
+
+Nav2's commands stay in bands 1, 3, 4 and 5: the velocity smoother caps them at 1.0 m/s and
+1.0 rad/s, and Nav2 never reverses. A command in no band keeps the field of the command before,
+and the monitor warns `Velocity is not covered by any of the velocity polygons` every 2 s.
+Neither Nav2 nor the teleop window can send one. teleop_twist_keyboard can: each press of `w` or
+`q` raises its speed by 10 %, and each press of `e` or `q` its turn, with no limit
+([warehouse_bringup README](../warehouse_bringup/README.md#teleop_twist_keyboard-in-a-terminal)).
+
+A rectangle's corners reach further than the sweep itself: the `slow` field's front corners lie
+0.69 m from the centre, while its swept outline with the 5 cm reaches 0.55 m at most, in any
+direction. The fields stay hand-written; `ros2 run warehouse_description safety_fields` prints
+each need next to its polygon, from `robot.yaml` and `controllers.yaml`, with the spare on every
+side (every spare is 0 m or more:
+[warehouse_description README](../warehouse_description/README.md#the-safety-fields-safety_fields)). H10 below
+checks that the running monitor holds these polygons. The verdict comes from the safety
+scenarios: `turn_in_place` for `rotate` (stage S8a: in two runs the monitor stopped all 16
+turns next to a post, 11-29 ms after the first command, and the robot did not turn;
+[warehouse_system_tests README](../warehouse_system_tests/README.md#safety-scenarios)), then
+stage S8b's `stopping` and `dropped_box` for the bands that drive.
 
 The monitor picks the field from the command it receives, not from how fast the robot moves.
 Before the stall fix (2026-11-17), the `fast` field, which reaches 1.0 m ahead and 0.55 m to
@@ -756,13 +813,12 @@ after 10 s without 0.5 m of progress
 Nav2 does not warn about a parameter it does not know, and a section that misses its node
 leaves the node on its defaults. Nothing checks the configuration automatically (plan Q4 (c),
 [ADR-008](../../docs/decisions/ADR-008-develop-on-main-without-automated-tests.md)), so read the
-running system back instead of the file. The checks H1-H9 below do that with standard `ros2`
+running system back instead of the file. The checks H1-H10 below do that with standard `ros2`
 commands. Run them after changing `config/nav2_params.yaml`, `launch/navigation.launch.py`,
 `config/costmap_filters.yaml` or `launch/costmap_filters.launch.py`, `warehouse_bringup`'s
 `config/twist_mux.yaml` or `robot.launch.py`, the outline in `warehouse_description`'s
-`robot.yaml`, or the zones (`generate`); each stage of Phase 3 names the checks it runs. Later
-stages extend the list: H10, the safety fields the collision monitor runs (S8a). S7 added the
-corner lidars to H4 and H7.
+`robot.yaml`, or the zones (`generate`); each stage of Phase 3 names the checks it runs. S7
+added the corner lidars to H4 and H7, and S8a added H10, the fields the collision monitor runs.
 
 How to run them:
 
@@ -772,7 +828,7 @@ How to run them:
    `ROS_DOMAIN_ID`) and wait until H1 shows every node `active [3]`.
 3. Leave the robot standing while the checks run: no goal, no teleop. Each `ros2` command joins
    DDS as a new participant, and a joining participant can pause the wheel odometry for a moment
-   (Phase 2 report, problem 6). H1-H9 are about 125 commands.
+   (Phase 2 report, problem 6). H1-H10 are about 132 commands.
 4. Run no recorder, no RViz and no teleop window during the checks: they add subscribers and
    publishers, which H3, H4, H8 and H9 count.
 5. Define these two first, in the same terminal:
@@ -1135,6 +1191,33 @@ multiplier of (a). The guard passes these on unchanged, so `speed_limit_raw` say
 after a clear of the local costmap, when it can say 30.0 or 50.0 for one update and
 `speed_limit` says 0.29999999329447746.
 
+**H10. The fields the monitor runs** (stage S8a). The bands in the order the monitor tries them,
+then each band's points:
+
+```bash
+P /robot1/collision_monitor velocity_fields.velocity_polygons velocity_fields.rotate.points velocity_fields.reverse.points velocity_fields.slow.points velocity_fields.aisle.points velocity_fields.fast.points velocity_fields.catch_all.points
+```
+
+```text
+velocity_fields.velocity_polygons: String values are: ['rotate', 'reverse', 'slow', 'aisle', 'fast', 'catch_all']
+velocity_fields.rotate.points: String value is: [[0.485, 0.000], [0.468, 0.126], [0.420, 0.243], [0.343, 0.343], [0.243, 0.420], [0.126, 0.468], [0.000, 0.485], [-0.126, 0.468], [-0.243, 0.420], [-0.343, 0.343], [-0.420, 0.243], [-0.468, 0.126], [-0.485, 0.000], [-0.468, -0.126], [-0.420, -0.243], [-0.343, -0.343], [-0.243, -0.420], [-0.126, -0.468], [0.000, -0.485], [0.126, -0.468], [0.243, -0.420], [0.343, -0.343], [0.420, -0.243], [0.468, -0.126]]
+velocity_fields.reverse.points: String value is: [[0.43, 0.42], [0.43, -0.42], [-0.55, -0.42], [-0.55, 0.42]]
+velocity_fields.slow.points: String value is: [[0.55, 0.42], [0.55, -0.42], [-0.43, -0.42], [-0.43, 0.42]]
+velocity_fields.aisle.points: String value is: [[0.65, 0.45], [0.65, -0.45], [-0.37, -0.45], [-0.37, 0.45]]
+velocity_fields.fast.points: String value is: [[1.00, 0.55], [1.00, -0.55], [-0.37, -0.55], [-0.37, 0.55]]
+velocity_fields.catch_all.points: String value is: [[1.19, 0.88], [1.19, -0.88], [-0.56, -0.88], [-0.56, 0.88]]
+```
+
+It passes when the six bands come in this order and each `points` string equals, character for
+character, the line that `ros2 run warehouse_description safety_fields` prints for that band
+under "The points of each band as configured". The `rotate` string is one line of 406
+characters: YAML joins the five lines of the quoted string in `nav2_params.yaml` with single
+spaces. A band left out of `velocity_polygons` is not used, even with its own block in the file
+(as a source left out of `observation_sources`, H7), and a band out of order changes which field
+a command gets, because the monitor takes the first band that contains it. `Parameter not set`
+for a band's `points` means the band is not in the list. The numbers behind each polygon are in
+[The safety fields](#the-safety-fields).
+
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
 local costmap section misspells `footprint_padding` (`params_file:=` the copy), H2 printed
@@ -1154,7 +1237,10 @@ the 20 lines at its first try, 17 s after the launch started, and H9 (a)-(d) pri
 above; the three hashes equal `masks --report`'s, whose 9 mask rules all pass. H9 (e) then ran
 with the drive of [See the zones](#see-the-zones) and printed the values listed there. Later the
 same day (stage S6c), on the launch of the S6c benchmark with the robot standing after its 20
-goals, H9 (c) and (d) printed the values above, the guard's included.
+goals, H9 (c) and (d) printed the values above, the guard's included. Later again (stage S8a),
+on two fresh launches with the robot standing at x 16, y 6 and nothing else running, H10,
+started about 20 s after the launch, printed the values above, each `points` string equal to
+`safety_fields`' line.
 
 ### Things that look wrong but are not
 

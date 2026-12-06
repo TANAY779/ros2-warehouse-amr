@@ -1199,11 +1199,64 @@ load comparison uses the first two runs. No tuned value, field or limit changed.
 - **AMCL** did as before on three survey drives
   ([`warehouse_navigation` README](../warehouse_navigation/README.md#three-scans-revision-c)).
 
+### Measured with the safety fields (stage S8a)
+
+Stage S8a left every field as it was but `rotate`, whose corners moved from 0.484 to 0.485 m
+([`warehouse_navigation` README](../warehouse_navigation/README.md#the-safety-fields)). Goals
+1-20 ran on 2026-12-06 on a fresh launch, set up as in S7's first two runs, then
+`evaluate_navigation --allowed-failures 1`. Other work shared the laptop during the run, so it
+was repeated once on a fresh launch, and a burst of other work met the repeat too (Load, below).
+Both passed every check. No tuned value or limit changed.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | Holds: in all, the longest | End error mean / max | Cores: Gazebo / `nav2_container` / `filter_container` / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|---|
+| S7 | 20 of 20 | 600.6 s | 0.082 / 0.082 s | 0.8 s, 0.4 s | 0.062 / 0.131 m | 1.31 / 1.27 / 0.41 / 4.15 | 1.000 (0.995) |
+| S7 check | 20 of 20 | 602.8 s | 0.082 / 0.082 s | 2.3 s, 1.5 s | 0.064 / 0.129 m | 1.30 / 1.26 / 0.42 / 4.15 | 1.000 (0.997) |
+| S8a | 20 of 20 | 604.3 s | 0.082 / 0.085 s | 1.0 s, 0.4 s | 0.069 / 0.139 m | 1.37 / 1.32 / 0.44 / 4.34 | 0.998 (0.991) |
+| S8a repeat | 20 of 20 | 598.5 s | 0.082 / 0.083 s | 1.3 s, 0.4 s | 0.056 / 0.114 m | 1.38 / 1.33 / 0.45 / 4.40 | 0.992 (0.734) |
+
+`evaluate_navigation` printed `9 of 9 navigation checks pass` for both S8a runs.
+
+- **Zones as before:** no pose put the outline over a keep-out zone. The nearest it came was
+  0.81-0.87 m from the packers' walkway and 1.02-1.05 m from dock 3's bar box. The robot entered
+  6 of the 10 speed zones, 12 times, and never went over a cap.
+- **Stops where they were before:** the collision monitor stopped the robot for an obstacle 4
+  and 5 times, each time for a command of the `fast` band (0.52-0.86 m/s), never for an invalid
+  source and never while it turned in place. Listed from each run's bag (the state messages,
+  ground truth, and the command on `cmd_vel_mux` with the band it selects):
+
+  | Goal | Where: S8a; S8a repeat | Where the runs before S8a stopped |
+  |---|---|---|
+  | 10 | -; (8.27, 9.30) | (8.3, 9.3), the check runs of S6b and S6c |
+  | 12 | (-0.44, -1.13); (-0.47, -1.14) | (-0.4, -1.1) |
+  | 14 | (10.33, 2.12); (10.37, 2.14) | (10.4, 2.1) |
+  | 16 | (14.96, 16.74); (15.00, 16.75) | (15.0, 16.8) |
+  | 19 | (-0.41, 2.47); (-0.44, 2.46) | (-0.4, 2.5) |
+
+  Each lies within 0.1 m of a stop on the same goal before S8a. They lasted 0.10-0.46 s, and
+  the robot drove on each time. `fast` is as it was, so these are the stops of the runs before.
+- **Goals 2 and 7:** in the repeat neither needed a recovery: goal 2 came within 0.20 m at
+  0.68 m/s and ended 3.3 s later. In the first run goal 2 came in at 0.05 m/s, then took 9.9 s,
+  8.7 s of it turning in place with 3 reversals, one `Failed to make progress` and one recovery
+  (55.6 s in all, end error 0.139 m); the run's only `Control loop missed its desired rate` came
+  then too. The monitor held no command during that goal. It is the open point
+  [above](#measured-after-the-clear-fixes-stage-s6c), now in 4 of the 9 runs with the zones.
+- **Load:** 4.34 and 4.40 cores, against 4.15 in S7's two runs, but other work used the laptop
+  too. In the first run the rest of the machine averaged 0.50 cores (0.11-0.18 in S7's runs),
+  from 1.5 min into the run to its end. In the repeat it averaged 0.41, with a burst of up to
+  5.4 cores and 2.4 GB for 3 minutes, in which the RTF fell to 0.645 over 2 s. Counted only over
+  the samples in which the rest of the machine used under 0.15 cores (172 and 185 of 313 and
+  312), the run used 4.10 and 4.17 cores, against 4.10 and 4.14 for S7's two runs counted the
+  same way. So the fields cost nothing that shows: the other work slows the run's processes
+  (Gazebo, `nav2_container` and `filter_container` each used 4-8 % more, `filter_container`
+  too, which S8a did not touch). The repeat also ran hotter: package 92 °C on average, clocks
+  2.9 and 2.2 GHz against 3.0-3.1 and 2.3-2.4.
+
 ## Safety scenarios
 
 `safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
-bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`, and stage S7 the
-first that puts test bodies round the robot, `coverage`; Phase 3b adds `turn_in_place`,
+bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`, stage S7 the first
+that puts test bodies round the robot, `coverage`, and stage S8a `turn_in_place`; stage S8b adds
 `stopping` and `dropped_box`.
 
 ```bash
@@ -1212,37 +1265,40 @@ ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz
 # Terminal 2, once every node is active [3] (ros2 lifecycle get), the robot standing at its spawn
 ros2 run warehouse_system_tests safety_scenarios --list
 ros2 run warehouse_system_tests safety_scenarios mux_override
-# coverage, with the robot standing on open floor: start the simulation with x:=16 y:=6 yaw:=0
+# coverage and turn_in_place, with the robot standing on open floor: start the simulation
+# with x:=16 y:=6 yaw:=0
 ros2 run warehouse_system_tests safety_scenarios coverage --empty
 ros2 run warehouse_system_tests safety_scenarios coverage
+ros2 run warehouse_system_tests safety_scenarios turn_in_place
 ```
 
-`coverage` moves bodies in Gazebo, so it must run in the simulation's `GZ_PARTITION` as well as
-its `ROS_DOMAIN_ID` (a second terminal opened like the first has both).
+`coverage` and `turn_in_place` move bodies in Gazebo, so they must run in the simulation's
+`GZ_PARTITION` as well as its `ROS_DOMAIN_ID` (a second terminal opened like the first has both).
 
 | Option | Meaning |
 |---|---|
-| `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage` |
+| `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage`, `turn_in_place` |
 | `--list` | List the cases with the stage each comes from, and exit |
 | `--goal LOCATION` | `mux_override`'s goal, a named location of the location registry (`ros2 run warehouse_ops navigate --list` prints them); default `pick_4_07` |
-| `--bearing DEG` | `coverage`: only this bearing (0, 45, ... 315 degrees, counter-clockwise from straight ahead); repeat it for more. Default all 8 |
-| `--height low\|tall` | `coverage`: only the 0.20 m or the 1.0 m post; default both |
-| `--empty` | `coverage`: no post; the robot stands 10 s and no lidar may see it (not with `--bearing` or `--height`) |
-| `--hold SECONDS` | `coverage`: keep each post standing this long after its recording, to look at it in RViz; default 0 |
-| `--world NAME` | `coverage`: Gazebo's world, default `warehouse` |
+| `--bearing DEG` | `coverage`, `turn_in_place`: only this bearing (0, 45, ... 315 degrees, counter-clockwise from straight ahead); repeat it for more. Default all 8 |
+| `--height low\|tall` | `coverage`, `turn_in_place`: only the 0.20 m or the 1.0 m post; default both |
+| `--empty` | `coverage` only: no post; the robot stands 10 s and no lidar may see it (not with `--bearing` or `--height`) |
+| `--hold SECONDS` | `coverage`, `turn_in_place`: keep each post standing this long after its recording, to look at it in RViz; default 0 |
+| `--world NAME` | `coverage`, `turn_in_place`: Gazebo's world, default `warehouse` |
 | `--out DIR` | The run folder: each case records into `DIR/<case>`, which must not exist yet, and `DIR/results.json` keeps every case's checks and numbers. Default `bags/safety_scenarios_<date>-<time>` in the current folder |
 | `--namespace NS` | The robot, default `robot1` |
 
 **Before the cases** it checks, for up to 60 s, what they need. Every case needs ground truth.
-A case that drives through Nav2 (`mux_override`) needs AMCL active and its `amcl_pose`
-published, `bt_navigator` and the collision monitor active, the `navigate_to_pose` action
-answering and `twist_mux` subscribing to `cmd_vel_teleop`; such a case refuses to run while
-another node publishes on `cmd_vel_teleop`, the teleop window for one: the scenarios drive the
-robot themselves. `coverage` needs a scan on each lidar's topic instead (`robot.yaml`), and runs
-with or without Nav2.
+A case that drives through Nav2 or its collision monitor (`mux_override`, `turn_in_place`) needs
+AMCL active and its `amcl_pose` published, `bt_navigator` and the collision monitor active, the
+`navigate_to_pose` action answering and `twist_mux` subscribing to `cmd_vel_teleop`; such a case
+refuses to run while another node publishes on `cmd_vel_teleop`, the teleop window for one: the
+scenarios drive the robot themselves. `coverage` and `turn_in_place` need a scan on each lidar's
+topic (`robot.yaml`); `coverage` runs with or without Nav2.
 
 **Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`
-(`coverage` one per placement, below). `mux_override` records ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
+(`coverage` and `turn_in_place` one per placement, below). `mux_override` records ground truth,
+`cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
 `collision_monitor_state`, the `navigate_to_pose` action's status, `/rosout` and, since 3a-runs,
 Nav2's `plan`, which no check uses: it lets `map_timelapse --nav` draw the case (the Phase 3a GIF
 is a `mux_override` run). It waits until the recorder has subscribed, to its own
@@ -1285,9 +1341,9 @@ the cancel; the recorder is still stopped, so the bag stays readable.
 
 **Exit codes:** 0 every case passes; 1 a case fails or cannot run (not ready within 60 s, the
 recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal, the robot was
-not standing for `coverage`, Gazebo did not answer); 2 a usage error (an unknown case or
-location, a docked pose, `--empty` with `--bearing` or `--height`, `DIR/<case>` exists already);
-130 Ctrl-C.
+not standing for `coverage` or `turn_in_place`, Gazebo did not answer, the monitor did not go
+back to DO_NOTHING); 2 a usage error (an unknown case or location, a docked pose, `--empty` with
+`--bearing`, `--height` or `turn_in_place`, `DIR/<case>` exists already); 130 Ctrl-C.
 
 **Measured** (2026-11-29, headless, 1 ms, the performance power profile, the robot at its
 spawn): `mux_override` passed 3 of 3 checks. The override started at 0.96 m/s, 4.5 s
@@ -1369,6 +1425,118 @@ front-left lidar's view, which ends 3° short of straight behind it, and the puc
 0.14 m over it. Apart from the post, all three scans showed only racks, 3.4 m and more away.
 This run was headless, so these come from its bag; `nav.rviz` and `robot.rviz` draw the same
 three scans. Add `--hold 30` to keep the post standing while you look.
+
+**turn_in_place** (stage S8a): does the collision monitor stop a turn in place next to a post?
+The robot stands on open floor (`x:=16 y:=6 yaw:=0`), with Nav2 running: the monitor is part of
+it. The placements are `coverage`'s: the 0.07 m post with its nearest point 0.02 m outside the
+outline, at 8 bearings, first 1.0 m tall, then 0.20 m. For each placement:
+
+1. The previous placement's post is removed, and the placement's own bag starts,
+   `DIR/turn_in_place/<bearing>_<height>`.
+2. One zero command on `cmd_vel_teleop` brings the monitor's state back to DO_NOTHING: the
+   field is clear again, and the monitor publishes its state only when it changes.
+3. The post appears. Once one lidar's newest scan shows 8 of its points inside the 0.48 m
+   circle, the tool commands ω +1.0 rad/s for 2 s, then -1.0 rad/s for 2 s, on `cmd_vel_teleop`:
+   20 commands a second, stamped in sim time. twist_mux passes them on to `cmd_vel_mux`; the
+   monitor selects the `rotate` field for (0, ±1.0), finds the post's points in it and stops
+   the robot.
+4. Half a second of sim time later the recorder stops, and the placement is judged from its bag.
+
+The bag holds ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_teleop`, `collision_monitor_state`,
+`velocity_fields` (the active field), the three scans and `/rosout`. Before the first placement
+the tool checks that no point of the newest scans lies inside the circle, so the first zero
+command can only meet a clear field. After the last one it removes the post and sends one more
+zero command, so the monitor is left at DO_NOTHING.
+
+| Check (plan S8a), per placement | How it is measured | Limit |
+|---|---|---|
+| The mux carries the turn, the base gets none | Each of the 80 turn commands must be on `cmd_vel_mux`, with the same stamp and ω; each `cmd_vel` message in the bag must be zero | all 80; `cmd_vel` zero or silent |
+| One STOP for the post | The `collision_monitor_state` messages in the bag | exactly one STOP, `velocity_fields`, and no other STOP, such as `invalid source` |
+| The robot does not turn | Ground-truth yaw from the first turn command to the end of the bag, against the yaw just before it | at most 1° |
+| The robot does not touch the post | The distance from the outline, at each ground-truth pose from the first turn command on, to the post's surface | more than 0 m |
+| The end (once) | Gazebo's model list | the world's own models again |
+
+**Why each placement needs its own bag and the reset.** The state topic alone is not enough
+evidence, for three reasons (Nav2 1.3.13's `collision_monitor_node.cpp`):
+
+- The monitor publishes its state only when the name of the acting polygon changes (lines
+  510-513), and every band of `velocity_fields` reports that one name. Without the zero
+  command, the second placement would show no STOP message at all: the state would still be the
+  first placement's STOP. The topic also keeps no history, so a subscriber that starts late
+  learns nothing.
+- After 1 s of STOP the monitor publishes nothing on `cmd_vel` (`stop_pub_timeout`, lines
+  212-223), so "nothing reached the base" shows as silence, not as zeros. The base brakes after
+  its own 0.15 s timeout anyway.
+- A STOP because a scan is late (older than its `source_timeout`, lines 436-447) looks the same,
+  apart from the polygon name `invalid source`.
+
+So each placement starts from DO_NOTHING, and its verdict rests on what the bag shows the
+commands, the monitor's state and ground truth did.
+
+**Clocks.** A Gazebo call blocks the node, so it handles no `/clock` meanwhile: `gz_world`
+asks, then reads the model list every 0.1 s until the change shows. Right after such a call the
+node's sim time lags by as long as the call took, so a command stamped then is stamped late and
+a wait in sim time ends early. So the tool spins the node for 0.1 s after each Gazebo call before
+it stamps a command or starts a wait. The first run of stage S8a did without that. Its 16
+verdicts stand: each placement's zero command came after the recorder's start, during which the
+node spins, and each turn after the post showed in the scans. But its last reset, straight after
+removing the post, reported DO_NOTHING 0.587 s after the zero command; with the spin the same
+reset reports 0.011 s. The node's clock had lagged about 0.58 s after that remove.
+
+**Measured** (2026-12-06, headless, 1 ms, the performance power profile, Nav2 running, the robot
+at x 16, y 6): `turn_in_place` passed 65 of 65 checks in two runs, the first before the spin
+above, the second with it. Each run took about 3 min for the 16 placements and recorded
+28-29 MB. The time from the first turn command's stamp to the STOP message:
+
+| Bearing | 1.0 m post: run 1, run 2 [ms] | 0.20 m post: run 1, run 2 [ms] |
+|---|---|---|
+| 0° (ahead) | 11, 21 | 12, 22 |
+| 45° | 21, 23 | 22, 12 |
+| 90° (left) | 21, 21 | 22, 22 |
+| 135° | 12, 22 | 21, 11 |
+| 180° (behind) | 22, 11 | 11, 11 |
+| 225° | 22, 20 | 21, 11 |
+| 270° (right) | 21, 12 | 23, 12 |
+| 315° | 22, 12 | 20, 11 |
+
+- Every placement: all 80 turn commands on `cmd_vel_mux`; one STOP `velocity_fields` and no
+  other STOP (before it the reset's DO_NOTHING, but for each run's first placement, where the
+  monitor was at DO_NOTHING already); ground-truth yaw changed by 0.000°, and the outline stayed
+  0.0200 m from the post, the gap it was placed at. The robot did not move at all.
+- `cmd_vel` carried no message, apart from one zero in each run's first placement. That zero is
+  the reset's: the monitor had handled no command since the launch, so it took the zero for the
+  start of a stop and passed it on. Every later output of the monitor was a zero too, more than
+  1 s (`stop_pub_timeout`) after that one, and such zeros it does not send (lines 212-223).
+- During each turn the post's points inside the circle, per scan, were exactly `coverage`'s
+  counts (the table above), in every scan. The puck saw only the tall post, and every placement
+  showed in a corner lidar with 14 points or more.
+- The STOP came 11-29 ms after the command: before it acts the monitor waits for the EKF's
+  `odom` -> `base_footprint` at the current time, published every 20 ms (`transform_tolerance`
+  in `nav2_params.yaml`). That is far inside the 0.25 s reaction time the fields are sized for.
+- `velocity_fields` showed the `rotate` polygon, 24 points, with each of the 80 commands; the
+  resets brought DO_NOTHING 10-31 ms after their zero command.
+
+The plan's See it, `turn_in_place --bearing 180 --height low`, put the low post 0.375 m behind
+the robot. It passed 5 of 5, and its bag, `DIR/turn_in_place/180_low` (2.1 MB), shows, from the
+bag's start:
+
+| Time [s] | What |
+|---|---|
+| 3.30 | The reset's zero command on `cmd_vel_teleop`, and on `cmd_vel_mux` 1 ms later. No state message: the run before had left the monitor at DO_NOTHING |
+| 5.40 | `scan_corner_rr` shows 36 of the post's points inside the circle, in each of its 51 scans to the end; `scan_corner_fl` and `scan` none, as in `coverage`'s See it |
+| 6.00 | The first turn command, ω +1.0 rad/s, on `cmd_vel_teleop` and `cmd_vel_mux` |
+| 6.03 | `collision_monitor_state`: STOP `velocity_fields`; `/rosout`: the monitor's `Robot to stop due to velocity_fields polygon` |
+| 8.00 | The commands turn to ω -1.0 rad/s, for 2 s more |
+
+`cmd_vel` holds no message at all, and the yaw did not change over the 525 ground-truth poses.
+From 0.38 s to the end, through the turn, `diff_drive_controller` logs `Velocity command timed
+out. Braking.` once a second on `/rosout`: no command reached the base. The bag's first messages
+are older than the case: the last 10 s of `/rosout` (the log topic keeps its lines that long for
+a late subscriber), ten such lines and the monitor's `Robot to continue normal operation` from
+the run before, and the last `velocity_fields` polygon, stamped 9 s before the bag started (the
+monitor's publisher keeps its last message for a new subscriber). That is why the checks count
+only what arrives from the first turn command on; the state topic keeps no history. Add
+`--hold 30` to look at the post in RViz.
 
 ### Test bodies: gz_world
 
