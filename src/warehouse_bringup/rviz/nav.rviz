@@ -251,6 +251,52 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: false
       Value: true
+    # The corner lidars (Rev C), 0.17 m above the floor: blue front-left, magenta rear-right.
+    # They see what passes under the puck's plane (red), such as a low post.
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Class: rviz_default_plugins/LaserScan
+      Color: 30; 144; 255
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: true
+      Name: LaserScan (scan_corner_fl)
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.05
+      Style: Flat Squares
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: scan_corner_fl
+      Use Fixed Frame: true
+      Use rainbow: false
+      Value: true
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Class: rviz_default_plugins/LaserScan
+      Color: 220; 50; 220
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: true
+      Name: LaserScan (scan_corner_rr)
+      Position Transformer: XYZ
+      Selectable: true
+      Size (Pixels): 3
+      Size (m): 0.05
+      Style: Flat Squares
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: scan_corner_rr
+      Use Fixed Frame: true
+      Use rainbow: false
+      Value: true
     # AMCL's particles, best effort like its publisher.
     - Alpha: 1
       Class: nav2_rviz_plugins/ParticleCloud

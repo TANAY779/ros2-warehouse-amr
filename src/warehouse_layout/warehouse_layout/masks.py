@@ -47,14 +47,16 @@ centre enters a speed zone's mask, the robot must already be slow enough at the 
 
     speed margin = (top² - limit²) / (2 x braking) + top x latency + localization
 
-braking from Nav2's top speed (1.0 m/s) at the velocity smoother's 1.0 m/s², the distance driven
-while the limit reaches the base (0.20 s), and the localization error; rounded up to a whole
-cell: 0.80 m for 0.3 m/s zones and 0.70 m for 0.5 m/s zones.
+braking from Nav2's top speed (1.0 m/s) at its 1.0 m/s², the distance driven while the limit
+reaches the base (0.20 s), and the localization error; rounded up to a whole cell: 0.80 m for
+0.3 m/s zones and 0.70 m for 0.5 m/s zones.
 
 The margins' inputs: layout.yaml's ``zones.margins`` (localization, the cell size, the ramp,
-the latency), robot.yaml (the padded corner radius) and Nav2's velocity smoother in
-warehouse_navigation's nav2_params.yaml (top speed and braking, read_nav2_limits()). Nothing
-is typed in twice.
+the latency) and robot.yaml (the padded corner radius, and Nav2's top speed and braking from
+``operating_limits``). robot.yaml is the one source of Nav2's limits; Nav2 cannot read it, so
+the velocity smoother in warehouse_navigation's nav2_params.yaml repeats them by hand.
+check_nav2_limits() stops ``generate`` and ``masks`` while the smoother's two differ: masks
+sized for another top speed would let the robot reach a slow zone too fast.
 
 **Rasterising.** A cell belongs to a grown zone if any part of it does, its edges included.
 cell_distances() measures each cell's distance to a zone exactly: from the cell's square to the
@@ -88,7 +90,7 @@ import yaml
 
 PACKAGE = 'warehouse_navigation'       # the package that holds and loads the masks
 FOLDER = 'masks'                       # src/warehouse_navigation/masks/
-NAV2_PARAMS = 'config/nav2_params.yaml'   # in warehouse_navigation: the velocity smoother
+NAV2_PARAMS = 'config/nav2_params.yaml'   # in warehouse_navigation: its smoother repeats them
 
 KEEPOUT_GLOBAL = 'keepout_global'
 KEEPOUT_LOCAL = 'keepout_local'
@@ -103,7 +105,7 @@ DECIMALS = 6       # distances are rounded to a micrometre
 
 @dataclass(frozen=True)
 class Nav2Limits:
-    """Nav2's top speed and braking: the velocity smoother's ``max_velocity`` and ``max_decel``."""
+    """What the velocity smoother has: x of ``max_velocity`` and of ``max_decel``, negated."""
 
     top_speed: float   # m/s, forward
     braking: float     # m/s², positive
@@ -133,7 +135,7 @@ class Margins:
     core: float               # core_needed rounded up to a whole cell
     ramp: float
     controller: float
-    top_speed: float          # Nav2's (nav2_params.yaml)
+    top_speed: float          # Nav2's (robot.yaml's operating_limits)
     braking: float
     latency: float            # s
     speeds: tuple             # SpeedMargin per speed limit, slowest first
@@ -205,7 +207,7 @@ def nav2_params_path(src):
 
 def read_nav2_limits(path):
     """
-    Return Nav2's top speed and braking from its parameter file (plain node keys).
+    Return the top speed and braking that Nav2's parameter file gives (plain node keys).
 
     They are x of the velocity smoother's ``max_velocity`` and ``max_decel`` ([x, y, theta]):
     every command Nav2 sends passes the smoother, so no command is faster or brakes harder.
@@ -237,6 +239,26 @@ def read_nav2_limits(path):
     return Nav2Limits(top, -decel, path)
 
 
+def check_nav2_limits(robot, nav2):
+    """
+    Raise ValueError unless the velocity smoother repeats robot.yaml's top speed and braking.
+
+    ``robot`` is a RobotConfig, whose ``operating_limits`` size the masks; ``nav2`` is the
+    Nav2Limits read from nav2_params.yaml. The check covers only the two numbers the masks are
+    made from. The rest of the operating limits that Nav2 repeats are read back by hand from the
+    running nodes (warehouse_navigation's README).
+    """
+    limits = robot.operating_limits
+    for key, found, robot_key, wanted in (
+            ('max_velocity[0]', nav2.top_speed, 'max_velocity', limits.max_velocity),
+            ('max_decel[0]', -nav2.braking, 'max_deceleration', limits.max_deceleration)):
+        if abs(found - wanted) > 1e-9:
+            raise ValueError(
+                f"{nav2.path}: velocity_smoother {key} is {found:g}, but robot.yaml's "
+                f'operating_limits.{robot_key} is {wanted:g}. robot.yaml is the source of '
+                'the operating limits and the masks are sized from it: change the two together.')
+
+
 def whole_cells(length, cell):
     """Return a length rounded up to a whole number of cells (to a micrometre)."""
     # round() first: 0.7 / 0.05 is 13.999999999999998 in floating point, and 0.65 / 0.05
@@ -244,14 +266,17 @@ def whole_cells(length, cell):
     return round(math.ceil(round(length / cell, DECIMALS)) * cell, DECIMALS)
 
 
-def margins(layout, nav2):
+def margins(layout):
     """
     Return the Margins of the layout's masks (module docstring).
 
-    ``nav2`` is a Nav2Limits. A speed limit must be a whole number of hundredths of a m/s from
-    0.01 to 1.0, because the speed mask holds limit x 100 in a cell (ValueError otherwise).
+    Nav2's top speed and braking are the robot's operating limits (layout.robot, robot.yaml).
+    A speed limit must be a whole number of hundredths of a m/s from 0.01 to 1.0, because the
+    speed mask holds limit x 100 in a cell (ValueError otherwise).
     """
     given = layout.zone_margins
+    top_speed = layout.robot.operating_limits.max_velocity
+    braking_rate = layout.robot.operating_limits.braking
     cell = given.raster_cell
     corner = layout.robot.r_circumscribed_padded
     core_needed = corner + given.localization + cell * math.sqrt(2.0)
@@ -263,15 +288,15 @@ def margins(layout, nav2):
             raise ValueError(f'speed zone {names}: limit {limit:g} m/s cannot be stored in the '
                              'speed mask, which holds the limit x 100 as a whole number from '
                              '1 to 100 (0.01 to 1.0 m/s)')
-        braking = max(nav2.top_speed ** 2 - limit ** 2, 0.0) / (2.0 * nav2.braking)
-        latency = nav2.top_speed * given.speed_filter_latency
+        braking = max(top_speed ** 2 - limit ** 2, 0.0) / (2.0 * braking_rate)
+        latency = top_speed * given.speed_filter_latency
         needed = braking + latency + given.localization
         speeds.append(SpeedMargin(limit, value, braking, latency, needed,
                                   whole_cells(needed, cell)))
     return Margins(
         cell=cell, corner_radius=corner, localization=given.localization,
         core_needed=core_needed, core=whole_cells(core_needed, cell), ramp=given.keepout_ramp,
-        controller=given.localization, top_speed=nav2.top_speed, braking=nav2.braking,
+        controller=given.localization, top_speed=top_speed, braking=braking_rate,
         latency=given.speed_filter_latency, speeds=tuple(speeds))
 
 
@@ -415,9 +440,9 @@ def speed_values(speed_distances, margins):
     return values
 
 
-def build(layout, nav2):
-    """Return the layout's Masks (module docstring). ``nav2`` is a Nav2Limits."""
-    found = margins(layout, nav2)
+def build(layout):
+    """Return the layout's Masks (module docstring)."""
+    found = margins(layout)
     grid = layout_grid(layout, found.cell)
     # Cells beyond the farthest margin are 0 in every mask; there is no need to measure them.
     reach = max([found.ramp_end, found.controller] + [s.margin for s in found.speeds]) + found.cell

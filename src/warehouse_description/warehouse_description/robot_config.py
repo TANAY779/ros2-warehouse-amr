@@ -17,9 +17,10 @@ The robot's dimensions for Python code: robot.yaml plus the numbers derived from
 
 config/robot.yaml is the single source of the robot's geometry (plan section 2.6, D1). The
 xacro reads it for the URDF; Python code reads it through this module: the warehouse layout's
-fit rules, Nav2's footprint and the safety fields. Derived numbers (radii, the scan plane
-height, the area a stop field must cover) are computed here and never typed in by hand, so a
-change to robot.yaml reaches every user. This module contains no number from robot.yaml.
+fit rules and masks, Nav2's footprint, the safety fields and the test tools. Derived numbers
+(radii, the scan plane height, the area a stop field must cover) are computed here and never
+typed in by hand, so a change to robot.yaml reaches every user. This module contains no number
+from robot.yaml.
 
 Usage::
 
@@ -27,7 +28,9 @@ Usage::
 
     robot = robot_config.load()     # the installed robot.yaml
     robot.r_circumscribed_padded    # 0.456 m: corner radius of the padded outline
-    robot.scan_plane_height         # 0.34 m: the lidar's scan plane above the floor
+    robot.scan_plane_height         # 0.34 m: the puck's scan plane (the localization scan)
+    [lidar.topic for lidar in robot.lidars]   # ['scan', 'scan_corner_fl', 'scan_corner_rr']
+    robot.operating_limits.max_velocity       # 1.0 m/s: Nav2's top speed
 
     base = robot_config.load_base(robot)             # the base's limits (controllers.yaml)
     robot.field_need(base, (0.05, 0.30), (-1.0, 1.0))
@@ -49,6 +52,11 @@ import yaml
 SWEEP_TIME_STEP = 0.002   # s
 BAND_SAMPLES = 7
 
+# robot.yaml names every lidar's block lidar_<where>. The puck, lidar_front, is the localization
+# scan: AMCL and slam_toolbox read it, so the map holds what crosses its plane.
+LIDAR_PREFIX = 'lidar_'
+PUCK = 'lidar_front'
+
 
 def default_path():
     """Return the path of the installed robot.yaml (in the package's share directory)."""
@@ -64,8 +72,15 @@ def controllers_path():
 
 @dataclass(frozen=True)
 class Lidar:
-    """The 2D lidar (robot.yaml ``lidar_front``). x and y are measured from base_link."""
+    """
+    One 2D lidar (a robot.yaml block ``lidar_<where>``). x and y are measured from base_link.
 
+    Its scans arrive on ``topic`` in the robot's namespace, in the frame ``frame``
+    (``<name>_link``), which the xacro puts at (x, y, height), turned by yaw_deg.
+    """
+
+    name: str              # the block's key, for example lidar_corner_fl
+    topic: str             # relative to the robot's namespace, for example scan_corner_fl
     x: float
     y: float
     height: float          # above the floor: the scan plane
@@ -77,7 +92,60 @@ class Lidar:
     range_max: float
     noise_stddev: float
     housing_radius: float
-    housing_height: float   # from the deck to the top of the puck
+    housing_height: float   # from the surface it stands on to the top of its head
+
+    @property
+    def frame(self):
+        """Return the frame of its scans: the link the xacro makes for it."""
+        return f'{self.name}_link'
+
+    def to_base(self, ranges, angle_min, angle_increment):
+        """
+        Return the points of one scan in base_link (also base_footprint's x and y), as lists.
+
+        ``ranges`` are the scan's ranges, the n-th along the angle angle_min + n x
+        angle_increment of the lidar's frame. A point is kept where the range is a number
+        between range_min and range_max, the readings the collision monitor and the costmaps
+        use; the others (no return: inf; too near: -inf or below range_min) are dropped.
+        """
+        yaw = math.radians(self.yaw_deg)
+        xs, ys = [], []
+        for index, distance in enumerate(ranges):
+            if not (math.isfinite(distance) and self.range_min <= distance <= self.range_max):
+                continue
+            angle = yaw + angle_min + index * angle_increment
+            xs.append(self.x + distance * math.cos(angle))
+            ys.append(self.y + distance * math.sin(angle))
+        return xs, ys
+
+
+@dataclass(frozen=True)
+class Groove:
+    """The groove round the body (robot.yaml ``groove``): the corner lidars look out through it."""
+
+    bottom: float   # above the floor
+    top: float
+    inset: float    # how far the body is set back inside it, on every side
+
+
+@dataclass(frozen=True)
+class OperatingLimits:
+    """
+    How fast Nav2 drives and how hard it brakes (robot.yaml ``operating_limits``, plan 2.6).
+
+    Below the base's hard limits (``limits``). Nav2's parameter file repeats them by hand.
+    """
+
+    max_velocity: float               # m/s, forward
+    max_angular_velocity: float       # rad/s, both directions
+    max_acceleration: float           # m/s^2
+    max_deceleration: float           # m/s^2, negative as in robot.yaml
+    max_angular_acceleration: float   # rad/s^2, both directions
+
+    @property
+    def braking(self):
+        """Return the linear deceleration as a positive number [m/s^2]."""
+        return -self.max_deceleration
 
 
 @dataclass(frozen=True)
@@ -160,10 +228,24 @@ class RobotConfig:
     clearance: float        # floor to the underside of the body
     deck_height: float      # floor to the top of the deck
     max_deceleration: float  # m/s^2, braking from forward (negative, as in robot.yaml)
-    lidar: Lidar
+    groove: Groove
+    operating_limits: OperatingLimits
+    lidars: tuple           # Lidar per lidar_<where> block, in the file's order
     imu: Imu
     safety: Safety
     raw: dict = field(repr=False, compare=False)
+
+    def lidar(self, name):
+        """Return the Lidar of the block ``name``, such as lidar_corner_fl; KeyError if none."""
+        for lidar in self.lidars:
+            if lidar.name == name:
+                return lidar
+        raise KeyError(f'robot.yaml has no lidar {name}')
+
+    @property
+    def puck(self):
+        """Return the puck, lidar_front: the localization scan (AMCL, slam_toolbox)."""
+        return self.lidar(PUCK)
 
     @property
     def half_length(self):
@@ -222,8 +304,14 @@ class RobotConfig:
 
     @property
     def scan_plane_height(self):
-        """Return the height above the floor of the plane the lidar scans."""
-        return self.lidar.height
+        """
+        Return the height above the floor of the plane the puck scans.
+
+        The puck's scan is the one AMCL and slam_toolbox use, so the map holds what crosses
+        this plane: the layout's visibility rule and the rasterized map are about it. The
+        corner lidars' lower plane adds obstacles to the costmaps, not to the map.
+        """
+        return self.puck.height
 
     def footprint_polygon(self, padded=False):
         """
@@ -326,6 +414,93 @@ def _positive(value):
     return value > 0.0
 
 
+def _lidar(data, name, source):
+    """Return the Lidar of the block ``name``; ValueError naming the key for a bad value."""
+    def number(key, valid=None, rule=''):
+        return _number(data, f'{name}.{key}', source, valid, rule)
+
+    topic = data[name].get('topic')
+    if not (isinstance(topic, str) and topic and not topic.startswith('/')):
+        raise ValueError(f'{source}: {name}.topic must be a relative topic name such as scan, '
+                         f'not {topic!r}')
+    samples = number('samples', lambda value: value >= 2 and value == int(value),
+                     'a whole number of at least 2')
+    range_min = number('range_min', _positive, 'above 0')
+    return Lidar(
+        name=name,
+        topic=topic,
+        x=number('x'),
+        y=number('y'),
+        height=number('height', _positive, 'above 0'),
+        yaw_deg=number('yaw_deg'),
+        fov_deg=number('fov_deg', lambda value: 0.0 < value <= 360.0,
+                       'above 0 and at most 360'),
+        samples=int(samples),
+        update_rate=number('update_rate', _positive, 'above 0'),
+        range_min=range_min,
+        range_max=number('range_max', lambda value: value > range_min,
+                         f'above range_min ({range_min:g})'),
+        noise_stddev=number('noise_stddev', lambda value: value >= 0.0, 'at least 0'),
+        housing_radius=number('housing_radius', _positive, 'above 0'),
+        housing_height=number('housing_height', _positive, 'above 0'),
+    )
+
+
+def _check_lidars(lidars, groove, deck_height, source):
+    """
+    Raise ValueError unless the lidars fit the robot.
+
+    The puck must be there, no two lidars may share a topic, and a lidar below the deck must
+    scan inside the groove, where the body is set back out of its plane.
+    """
+    if PUCK not in [lidar.name for lidar in lidars]:
+        raise ValueError(f'{source}: missing key {PUCK} (the puck, the localization scan)')
+    topics = [lidar.topic for lidar in lidars]
+    shared = sorted({topic for topic in topics if topics.count(topic) > 1})
+    if shared:
+        raise ValueError(f'{source}: two lidars publish on {shared[0]}: ' + ', '.join(
+            lidar.name for lidar in lidars if lidar.topic == shared[0]))
+    for lidar in lidars:
+        if lidar.height < deck_height and not groove.bottom < lidar.height < groove.top:
+            raise ValueError(f'{source}: {lidar.name}.height {lidar.height:g} is below the deck, '
+                             f'so it must lie inside the groove ({groove.bottom:g} to '
+                             f'{groove.top:g} m): elsewhere the body is in the lidar\'s plane')
+
+
+def _operating_limits(data, source):
+    """
+    Return the OperatingLimits; ValueError for a wrong sign or a value beyond the hard limit.
+
+    Nav2's limits must stay below the base's (``limits``), which diff_drive_controller enforces
+    as the last line of defence (plan 2.6).
+    """
+    def number(key, valid=None, rule=''):
+        return _number(data, key, source, valid, rule)
+
+    found = OperatingLimits(
+        max_velocity=number('operating_limits.max_velocity', _positive, 'above 0'),
+        max_angular_velocity=number('operating_limits.max_angular_velocity', _positive,
+                                    'above 0'),
+        max_acceleration=number('operating_limits.max_acceleration', _positive, 'above 0'),
+        max_deceleration=number('operating_limits.max_deceleration', _negative,
+                                'below 0 (a deceleration is negative by convention)'),
+        max_angular_acceleration=number('operating_limits.max_angular_acceleration',
+                                        _positive, 'above 0'),
+    )
+    for key, hard_key, value in (
+            ('max_velocity', 'linear.max_velocity', found.max_velocity),
+            ('max_angular_velocity', 'angular.max_velocity', found.max_angular_velocity),
+            ('max_acceleration', 'linear.max_acceleration', found.max_acceleration),
+            ('max_deceleration', 'linear.max_deceleration', found.max_deceleration),
+            ('max_angular_acceleration', 'angular.max_acceleration',
+             found.max_angular_acceleration)):
+        hard = number(f'limits.{hard_key}')
+        if abs(value) > abs(hard):
+            raise ValueError(f'{source}: operating_limits.{key} {value:g} is beyond the hard '
+                             f'limit limits.{hard_key} {hard:g}')
+    return found
+
+
 def load(path=None):
     """Read robot.yaml (the installed one by default) and return a RobotConfig."""
     path = path or default_path()
@@ -339,8 +514,10 @@ def from_dict(data, source='robot.yaml'):
     Return the RobotConfig for robot.yaml's content (a dict).
 
     load() uses it. A missing key raises ValueError naming it, for example
-    ``robot.yaml: missing key footprint.width``, and so does a safety value or braking
-    deceleration with the wrong sign.
+    ``robot.yaml: missing key footprint.width``, and so does a value with the wrong sign, an
+    operating limit beyond the hard limit, a groove outside the body, or a lidar below the deck
+    whose plane is not inside the groove. Every top-level key that starts with ``lidar_`` is a
+    lidar; lidar_front, the puck, must be one of them.
     """
     if not isinstance(data, dict):
         raise ValueError(f'{source}: expected a mapping, not {data!r}')
@@ -348,29 +525,34 @@ def from_dict(data, source='robot.yaml'):
     def number(key, valid=None, rule=''):
         return _number(data, key, source, valid, rule)
 
+    length = number('footprint.length', _positive, 'above 0')
+    width = number('footprint.width', _positive, 'above 0')
+    deck_height = number('body.deck_height', _positive, 'above 0')
+    groove_bottom = number('groove.bottom', _positive, 'above 0')
+    groove = Groove(
+        bottom=groove_bottom,
+        top=number('groove.top', lambda value: groove_bottom < value < deck_height,
+                   f'between groove.bottom ({groove_bottom:g}) and the deck ({deck_height:g})'),
+        inset=number('groove.inset', lambda value: 0.0 < value < min(length, width) / 2.0,
+                     'above 0 and less than half the outline\'s width'),
+    )
+    lidars = tuple(_lidar(data, name, source) for name, block in data.items()
+                   if isinstance(name, str) and name.startswith(LIDAR_PREFIX)
+                   and isinstance(block, dict))
+    _check_lidars(lidars, groove, deck_height, source)
+
     return RobotConfig(
         revision=str(data.get('revision', '')),
-        length=number('footprint.length'),
-        width=number('footprint.width'),
+        length=length,
+        width=width,
         padding=number('footprint.padding'),
         clearance=number('body.clearance'),
-        deck_height=number('body.deck_height'),
+        deck_height=deck_height,
         max_deceleration=number('limits.linear.max_deceleration', _negative,
                                 'below 0 (a deceleration is negative by convention)'),
-        lidar=Lidar(
-            x=number('lidar_front.x'),
-            y=number('lidar_front.y'),
-            height=number('lidar_front.height'),
-            yaw_deg=number('lidar_front.yaw_deg'),
-            fov_deg=number('lidar_front.fov_deg'),
-            samples=int(number('lidar_front.samples')),
-            update_rate=number('lidar_front.update_rate'),
-            range_min=number('lidar_front.range_min'),
-            range_max=number('lidar_front.range_max'),
-            noise_stddev=number('lidar_front.noise_stddev'),
-            housing_radius=number('lidar_front.housing_radius'),
-            housing_height=number('lidar_front.housing_height'),
-        ),
+        groove=groove,
+        operating_limits=_operating_limits(data, source),
+        lidars=lidars,
         imu=Imu(
             x=number('imu.x'),
             y=number('imu.y'),

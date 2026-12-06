@@ -71,11 +71,11 @@ class Output:
     summary: str
 
 
-def outputs(layout, nav2):
+def outputs(layout):
     """
     Return every file generated from the layout, as Output, in a fixed order.
 
-    ``nav2`` is a masks.Nav2Limits (Nav2's top speed and braking), which sizes the speed mask.
+    The speed mask is sized from the robot's operating limits (layout.robot, robot.yaml).
     """
     totes = inventory.expected_inventory(layout)
     world_text = world.render(layout)
@@ -89,7 +89,7 @@ def outputs(layout, nav2):
                inventory.summary(layout, totes)),
     ]
     found += [Output(masks.PACKAGE, f'{masks.FOLDER}/{name}', data, summary)
-              for name, data, summary in masks.files(masks.build(layout, nav2))]
+              for name, data, summary in masks.files(masks.build(layout))]
     return tuple(found)
 
 
@@ -110,13 +110,14 @@ def main(argv=None):
     try:
         robot = robot_config.load(robot_path)
         layout = model.load(layout_path, robot=robot)
-        nav2 = masks.read_nav2_limits(masks.nav2_params_path(args.src))
-        files = outputs(layout, nav2)
+        # Nav2 repeats robot.yaml's top speed and braking; the masks are sized from them.
+        masks.check_nav2_limits(robot, masks.read_nav2_limits(masks.nav2_params_path(args.src)))
+        files = outputs(layout)
     except OSError as error:
         print(f'error: {error}\nRun this from the workspace root (the folder with src/ in it), '
               'or pass --src.', file=sys.stderr)
         return 2
-    except ValueError as error:   # a LayoutError, a bad robot.yaml or Nav2 limit, too many totes
+    except ValueError as error:   # a LayoutError, a bad robot.yaml, Nav2 limits that differ...
         print(f'error: {error}', file=sys.stderr)
         return 2
 

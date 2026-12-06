@@ -479,10 +479,10 @@ def _draw_heights(ax, layout):
     ax.add_patch(Rectangle((x, robot.clearance), robot.length,
                            robot.deck_height - robot.clearance, facecolor=ROBOT_BODY,
                            edgecolor=ROBOT_TRIM, lw=0.6))
-    lidar_x = x + robot.half_length + robot.lidar.x
-    ax.add_patch(Rectangle((lidar_x - robot.lidar.housing_radius, robot.deck_height),
-                           2 * robot.lidar.housing_radius, robot.lidar.housing_height,
-                           facecolor='#222222'))
+    puck = robot.puck
+    lidar_x = x + robot.half_length + puck.x
+    ax.add_patch(Rectangle((lidar_x - puck.housing_radius, robot.deck_height),
+                           2 * puck.housing_radius, puck.housing_height, facecolor='#222222'))
     ax.text(x + robot.half_length, robot.deck_height + 0.12, 'robot', fontsize=6.5, color=INK,
             ha='center')
 

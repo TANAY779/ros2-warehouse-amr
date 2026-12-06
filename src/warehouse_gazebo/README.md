@@ -16,7 +16,7 @@ includes them.
 | `worlds/warehouse.sdf` | The 30 x 20 m warehouse: the same physics and systems, plus 31 static models (walls, shelf rows, packing station, docks, fixtures, fence, floor paint). `sim.launch.py world:=warehouse` spawns each robot at its spawn pose from the location registry generated with it (warehouse_bringup README, "Where the robot spawns"). **Generated, do not edit:** change `warehouse_layout/config/layout.yaml` and run `ros2 run warehouse_layout generate` from the workspace root (warehouse_layout README, "Generated files") |
 | `launch/gazebo.launch.py` | World scope: starts `gz sim` with a world and bridges `/clock` once per world. Arguments: `world`, `headless` and `gz_gui` ([Gazebo without its window](#gazebo-without-its-window-gz_gui)), `physics_step` ([The physics step](#the-physics-step-physics_step)) |
 | `launch/spawn_robot.launch.py` | Robot scope: spawns a robot from its `robot_description` topic (`ros_gz_sim create`) and starts its bridge. Include it inside the robot's namespace |
-| `config/robot_bridge.yaml` | The topics bridged per robot: `scan` (SENSOR_DATA QoS) and `ground_truth/odom` |
+| `config/robot_bridge.yaml` | The topics bridged per robot: the three scans `scan`, `scan_corner_fl` and `scan_corner_rr` (SENSOR_DATA QoS) and `ground_truth/odom` |
 
 ## Systems in the world
 
@@ -28,7 +28,7 @@ is listed in `worlds/empty.sdf` (and in the generated `worlds/warehouse.sdf`):
 | `gz-sim-physics-system` | Rigid-body dynamics (DART), 1 ms steps (`physics_step` runs a copy of the world with 2 or 5 ms) |
 | `gz-sim-user-commands-system` | The create/remove services that `ros_gz_sim create` uses to spawn the robot |
 | `gz-sim-scene-broadcaster-system` | Publishes the scene for the GUI and the rendering sensors |
-| `gz-sim-sensors-system` (`ogre2`) | Renders the `gpu_lidar` scanner |
+| `gz-sim-sensors-system` (`ogre2`) | Renders the `gpu_lidar` scanners (three per robot since Rev C) |
 | `gz-sim-imu-system` | Computes the IMU data |
 
 The robot brings two more systems in its URDF (`hardware:=gz`): `gz_ros2_control-system`
@@ -46,8 +46,16 @@ topic names of `config/robot_bridge.yaml` with its own namespace, exactly like R
 | ROS topic (in `/robot1`) | gz topic | Type | QoS |
 |---|---|---|---|
 | `scan` | `/robot1/scan` | `sensor_msgs/LaserScan` | SENSOR_DATA (best effort, depth 5) |
+| `scan_corner_fl` | `/robot1/scan_corner_fl` | `sensor_msgs/LaserScan` | SENSOR_DATA |
+| `scan_corner_rr` | `/robot1/scan_corner_rr` | `sensor_msgs/LaserScan` | SENSOR_DATA |
 | `ground_truth/odom` | `/robot1/ground_truth/odom` | `nav_msgs/Odometry` | reliable |
 | `/clock` (no namespace) | `/clock` | `rosgraph_msgs/Clock` | reliable |
+
+The scans are best effort because a late scan is worth nothing: a subscriber must not ask for
+reliable delivery, or it gets none (RViz: Reliability Policy "Best Effort"). `scan` is the
+puck's, which AMCL also reads; the corner lidars' two scans (Rev C) go to the costmaps and the
+collision monitor only. Measured with `ros2 topic hz` (headless, stage S7): 9.998 Hz
+(`scan_corner_fl`), 9.990 Hz (`scan_corner_rr`) and 9.983 Hz (`scan`) over 100 scans each.
 
 The IMU and the wheels are not bridged: they go through `gz_ros2_control`. Inspect the gz side
 with `gz topic -l` and `gz topic -e -t /robot1/scan` (in the same `GZ_PARTITION` as the
@@ -276,6 +284,7 @@ or `config/robot_bridge.yaml`, start the simulation and check that the data arri
 ros2 launch warehouse_bringup sim.launch.py headless:=true
 # in a second terminal:
 ros2 topic hz /robot1/scan                                          # about 10 Hz
+ros2 topic hz /robot1/scan_corner_fl                                # about 10 Hz, also _rr
 ros2 topic echo /robot1/ground_truth/odom --once --field pose.pose.position
 ```
 

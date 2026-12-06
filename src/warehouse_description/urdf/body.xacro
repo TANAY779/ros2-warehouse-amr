@@ -1,10 +1,14 @@
 <?xml version="1.0"?>
 <!--
-  The body's visible parts: a charcoal chassis, safety-yellow body panels and black bumpers.
+  The body's visible parts: a charcoal chassis, safety-yellow body panels, a dark groove and
+  black bumpers.
 
     chassis  part of base_link: the skirt near the floor, the wheel arches and the deck top
              (charcoal). Called inside base_link in base.xacro.
-    shell    the yellow body panels, with a well for each wheel (shell_link)
+    shell    the yellow body panels, with a well for each wheel and a gap for the groove
+             (shell_link)
+    groove   the band round the body that the corner lidars look out through (groove_link,
+             Rev C)
     bumper   one black bumper at the front, one at the rear (front_bumper_link,
              rear_bumper_link)
 
@@ -14,10 +18,15 @@
   Each part with its own colour is its own link, because RViz draws a link in one colour
   (materials.xacro). The links are fixed and massless; Gazebo merges them into base_footprint.
 
-  robot.yaml sets the outline and the deck height; the proportions below are cosmetic. Heights
-  are above the floor. Seen from outside in: the bumpers reach the outline at the front and rear,
-  the deck top at the sides; the panels sit 1-2 cm inside it, and the skirt is set back under
-  the panels.
+  robot.yaml sets the outline, the deck height and the groove; the proportions below are
+  cosmetic. Heights are above the floor. Seen from outside in: the bumpers reach the outline at
+  the front and rear, the deck top at the sides; the panels sit 1-2 cm inside it, the groove
+  3 cm (groove.inset), and the skirt is set back under the panels.
+
+  The corner lidars scan 0.17 m above the floor, inside the groove (0.14-0.20 m). gpu_lidar
+  renders visuals, so nothing of the body may cross that plane outside the groove's set-back
+  faces: the bumpers end at the groove's floor, the wheels' tops are at 0.15 m, the wheel
+  arches at 0.165 m, and the panels start again at the groove's top.
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
@@ -26,7 +35,8 @@
        the skirt is set back skirt_inset under them; well_gap is the room around a wheel. -->
   <xacro:property name="bumper_depth" value="0.02"/>
   <xacro:property name="bumper_bottom" value="0.05"/>
-  <xacro:property name="bumper_top" value="0.14"/>
+  <!-- The bumpers end at the groove's floor: the corner lidars stand on them. -->
+  <xacro:property name="bumper_top" value="${robot.groove.bottom}"/>
   <xacro:property name="bumper_corner_length" value="0.06"/>
   <xacro:property name="deck_top_thickness" value="0.02"/>
   <xacro:property name="deck_overhang" value="0.01"/>
@@ -44,6 +54,17 @@
   <xacro:property name="well_top" value="${2.0 * robot.drive.wheel_radius + well_gap}"/>
   <xacro:property name="well_inner_y"
                   value="${(robot.drive.wheel_separation - robot.drive.wheel_width) / 2.0 - 0.01}"/>
+  <!-- The groove's set-back faces: the corner lidars stand at two of its corners. -->
+  <xacro:property name="groove_half_length"
+                  value="${robot.footprint.length / 2.0 - robot.groove.inset}"/>
+  <xacro:property name="groove_half_width"
+                  value="${robot.footprint.width / 2.0 - robot.groove.inset}"/>
+  <xacro:unless value="${skirt_top &lt; robot.groove.bottom and well_top &lt; robot.groove.top
+                         and robot.groove.top &lt; shell_top}">
+    ${xacro.fatal('robot.yaml groove: the groove must start above the skirt (' + str(skirt_top)
+                  + ' m) and end above the wheel wells (' + str(well_top) + ' m) and below the'
+                  + ' deck top (' + str(shell_top) + ' m)')}
+  </xacro:unless>
 
   <!-- A box-shaped visual from x_min to x_max, half_width to each side of the centre line, and
        between two heights above the floor. For links whose frame is base_link's (on the axle). -->
@@ -84,8 +105,9 @@
                       bottom="${shell_top}" top="${robot.body.deck_height}"/>
   </xacro:macro>
 
-  <!-- The yellow body panels between the skirt and the deck top, cut out around the wheels.
-       shell_link shares base_link's frame. -->
+  <!-- The yellow body panels between the skirt and the deck top, cut out around the wheels
+       and, between groove.bottom and groove.top, for the groove. shell_link shares base_link's
+       frame. -->
   <xacro:macro name="shell">
     <joint name="shell_joint" type="fixed">
       <parent link="base_link"/>
@@ -93,16 +115,48 @@
       <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
     <link name="shell_link">
+      <!-- Below the groove, in front of and behind the wheel wells. -->
       <xacro:body_block name="shell_front" material="safety_yellow"
                         x_min="${well_half_length}" x_max="${shell_half_length}"
-                        half_width="${shell_half_width}" bottom="${skirt_top}" top="${shell_top}"/>
+                        half_width="${shell_half_width}" bottom="${skirt_top}"
+                        top="${robot.groove.bottom}"/>
       <xacro:body_block name="shell_rear" material="safety_yellow"
                         x_min="${-shell_half_length}" x_max="${-well_half_length}"
-                        half_width="${shell_half_width}" bottom="${skirt_top}" top="${shell_top}"/>
-      <!-- Above the wheels. -->
-      <xacro:body_block name="shell_middle" material="safety_yellow"
+                        half_width="${shell_half_width}" bottom="${skirt_top}"
+                        top="${robot.groove.bottom}"/>
+      <!-- Above the groove, over the wheels too. -->
+      <xacro:body_block name="shell_upper" material="safety_yellow"
+                        x_min="${-shell_half_length}" x_max="${shell_half_length}"
+                        half_width="${shell_half_width}" bottom="${robot.groove.top}"
+                        top="${shell_top}"/>
+    </link>
+  </xacro:macro>
+
+  <!-- The groove (Rev C): a dark band round the body between groove.bottom and groove.top, set
+       back groove.inset from the outline on every side. A corner lidar stands on its floor at a
+       corner of the band and sees along both faces next to it, 3 degrees off each (264 degrees
+       in all), because nothing of the body reaches past the faces in its plane. Over the wheel
+       wells the band starts at the wells' top, as the panels did. groove_link shares
+       base_link's frame. -->
+  <xacro:macro name="groove">
+    <joint name="groove_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="groove_link"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+    <link name="groove_link">
+      <xacro:body_block name="groove_front" material="groove_black"
+                        x_min="${well_half_length}" x_max="${groove_half_length}"
+                        half_width="${groove_half_width}" bottom="${robot.groove.bottom}"
+                        top="${robot.groove.top}"/>
+      <xacro:body_block name="groove_rear" material="groove_black"
+                        x_min="${-groove_half_length}" x_max="${-well_half_length}"
+                        half_width="${groove_half_width}" bottom="${robot.groove.bottom}"
+                        top="${robot.groove.top}"/>
+      <xacro:body_block name="groove_middle" material="groove_black"
                         x_min="${-well_half_length}" x_max="${well_half_length}"
-                        half_width="${shell_half_width}" bottom="${well_top}" top="${shell_top}"/>
+                        half_width="${groove_half_width}" bottom="${well_top}"
+                        top="${robot.groove.top}"/>
     </link>
   </xacro:macro>
 

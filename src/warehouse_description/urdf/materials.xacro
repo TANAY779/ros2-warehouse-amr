@@ -26,13 +26,16 @@
   <material name="bumper_black">
     <color rgba="0.025 0.025 0.025 1.0"/>
   </material>
+  <material name="groove_black">      <!-- the groove the corner lidars look out through -->
+    <color rgba="0.12 0.12 0.12 1.0"/>
+  </material>
   <material name="tray_grey">
     <color rgba="0.40 0.41 0.43 1.0"/>
   </material>
-  <material name="puck_graphite">     <!-- the lidar puck's fixed base -->
+  <material name="puck_graphite">     <!-- a lidar's fixed base -->
     <color rgba="0.25 0.26 0.28 1.0"/>
   </material>
-  <material name="puck_black">        <!-- the lidar puck's spinning head -->
+  <material name="puck_black">        <!-- a lidar's spinning head -->
     <color rgba="0.03 0.03 0.035 1.0"/>
   </material>
   <material name="tyre_black">

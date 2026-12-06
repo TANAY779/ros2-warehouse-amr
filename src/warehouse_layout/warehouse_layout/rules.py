@@ -17,8 +17,8 @@ The layout fit rules (plan section 3.6): what a layout must satisfy for this rob
 
 Each rule is a function that takes a model.Layout and returns a RuleResult; ``check()`` runs
 them all. The robot's numbers come from robot.yaml through warehouse_description.robot_config
-and are never copied here. With the Rev B robot (0.64 x 0.48 m, padding 0.04 m, scan plane
-0.34 m) the derived limits are:
+and are never copied here. With the Rev C robot (0.64 x 0.48 m, padding 0.04 m, the puck's
+scan plane 0.34 m) the derived limits are:
 
 - goal clearance: padded circumscribed radius + 0.10 m = 0.456 + 0.10 = 0.556 m
 - visible height: scan plane + 0.06 m = 0.34 + 0.06 = 0.40 m

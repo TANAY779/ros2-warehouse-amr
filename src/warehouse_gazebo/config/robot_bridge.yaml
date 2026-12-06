@@ -17,6 +17,22 @@
   # must not ask for reliable delivery (RViz: Reliability Policy "Best Effort").
   qos_profile: SENSOR_DATA
 
+# The corner lidars (Rev C): front-left and rear-right, 0.17 m above the floor. The costmaps
+# and the collision monitor read them; AMCL stays on scan. Same QoS as scan.
+- ros_topic_name: scan_corner_fl
+  gz_topic_name: scan_corner_fl
+  ros_type_name: sensor_msgs/msg/LaserScan
+  gz_type_name: gz.msgs.LaserScan
+  direction: GZ_TO_ROS
+  qos_profile: SENSOR_DATA
+
+- ros_topic_name: scan_corner_rr
+  gz_topic_name: scan_corner_rr
+  ros_type_name: sensor_msgs/msg/LaserScan
+  gz_type_name: gz.msgs.LaserScan
+  direction: GZ_TO_ROS
+  qos_profile: SENSOR_DATA
+
 # Ground truth from gz OdometryPublisher, for tests and evaluation only (plan §2.3).
 - ros_topic_name: ground_truth/odom
   gz_topic_name: ground_truth/odom

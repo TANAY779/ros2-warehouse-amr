@@ -27,8 +27,9 @@
 # The keep-out and speed zones (stage S6b) are costmap filters in both costmaps (below); their
 # masks and filter info come from the servers of config/costmap_filters.yaml, started once for
 # all robots by launch/costmap_filters.launch.py. The speed limit reaches the controller through
-# speed_limit_guard (stage S6c, launch/navigation.launch.py). Not in this file yet: the corner
-# lidars (S7).
+# speed_limit_guard (stage S6c, launch/navigation.launch.py). Both costmaps and the collision
+# monitor read three scans (stage S7, Rev C): the puck's scan at 0.34 m and the corner lidars'
+# scan_corner_fl and scan_corner_rr at 0.17 m. AMCL reads only scan (amcl.yaml).
 # twist_mux, between the velocity smoother and the collision monitor (S5), is configured in
 # warehouse_bringup's config/twist_mux.yaml.
 
@@ -187,9 +188,10 @@ global_costmap:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true   # default: /map is latched (transient local)
       # A voxel layer, not a 2D obstacle layer: each cell keeps a column of 16 voxels of 5 cm,
-      # and a ray clears only the voxels it passes. With the corner lidars of stage S7, a low
-      # obstacle that the puck's higher plane passes over stays marked; a 2D layer would let the
-      # puck's rays erase it.
+      # and a ray clears only the voxels it passes (VoxelLayer::raytraceFreespace clears along
+      # the 3D line from the lidar to its point). The corner lidars mark at 0.17 m (voxel 3,
+      # 0.15-0.20 m) and the puck at 0.34 m (voxel 6), so a low obstacle that the puck's plane
+      # passes over stays marked; in a 2D obstacle layer the puck's rays would erase it.
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         origin_z: 0.0                # m, default
@@ -197,7 +199,7 @@ global_costmap:
         z_voxels: 16                 # default 10; 16 is the most a column holds: 16 x 0.05 = 0.8 m
         max_obstacle_height: 0.8     # m (default 2.0): the top of the column
         mark_threshold: 0            # default: one marked voxel makes the cell an obstacle
-        observation_sources: "puck"  # one string, names separated by spaces; S7 adds corner_fl corner_rr
+        observation_sources: "puck corner_fl corner_rr"   # one string, names separated by spaces
         puck:
           topic: <robot_namespace>/scan   # absolute: a relative scan would be /robot1/global_costmap/scan
           data_type: "LaserScan"     # default
@@ -210,6 +212,25 @@ global_costmap:
           max_obstacle_height: 0.8
           obstacle_max_range: 4.0    # m (default 2.5): mark obstacles up to 4 m away
           raytrace_max_range: 5.0    # m (default 3.0): clear up to 5 m
+        # The corner lidars (Rev C), with the puck's settings.
+        corner_fl:
+          topic: <robot_namespace>/scan_corner_fl
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 0.8
+          obstacle_max_range: 4.0
+          raytrace_max_range: 5.0
+        corner_rr:
+          topic: <robot_namespace>/scan_corner_rr
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 0.8
+          obstacle_max_range: 4.0
+          raytrace_max_range: 5.0
       # Inflation: cost falls with the distance from an obstacle (tune the radius first, then
       # the scaling factor: ROS 2 skill, navigation.md §3). With these values the cost is about
       # 149 at the padded corner radius (0.46 m) and 0 beyond 0.70 m, so the centreline of a
@@ -259,7 +280,7 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 0.8
         mark_threshold: 0
-        observation_sources: "puck"
+        observation_sources: "puck corner_fl corner_rr"
         puck:
           topic: <robot_namespace>/scan   # absolute: a relative scan would be /robot1/local_costmap/scan
           data_type: "LaserScan"
@@ -269,6 +290,24 @@ local_costmap:
           max_obstacle_height: 0.8
           obstacle_max_range: 2.5    # m, default: the window reaches 2 m
           raytrace_max_range: 3.0    # m, default
+        corner_fl:
+          topic: <robot_namespace>/scan_corner_fl
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 0.8
+          obstacle_max_range: 2.5
+          raytrace_max_range: 3.0
+        corner_rr:
+          topic: <robot_namespace>/scan_corner_rr
+          data_type: "LaserScan"
+          marking: true
+          clearing: true
+          inf_is_valid: true
+          max_obstacle_height: 0.8
+          obstacle_max_range: 2.5
+          raytrace_max_range: 3.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.70
@@ -361,7 +400,7 @@ behavior_server:
     min_rotational_vel: 0.4          # rad/s, default
     rotational_acc_lim: 2.5          # rad/s² (default 3.2, above the base's 3.0): the operating limit
 
-# The last check before the base: stops the robot when the scan has points inside the field
+# The last check before the base: stops the robot when the scans have points inside the field
 # for the commanded speed (plan §3.4, D21). It checks only the commands that pass through it,
 # and only while it is active: twist_mux sends it Nav2's commands and teleop's (plan P3-D13).
 collision_monitor:
@@ -452,12 +491,25 @@ collision_monitor:
         theta_min: -2.05
         theta_max: 2.05
         points: "[[1.19, 0.88], [1.19, -0.88], [-0.56, -0.88], [-0.56, 0.88]]"
-    observation_sources: ["puck"]    # S7 adds corner_fl and corner_rr
+    # The puck at 0.34 m and the corner lidars at 0.17 m (Rev C). A field counts the points of
+    # all three together against min_points. Each source must stay fresh: one scan older than
+    # source_timeout stops the robot ("invalid source"), whatever the other two show.
+    observation_sources: ["puck", "corner_fl", "corner_rr"]
     puck:
       type: "scan"
       topic: scan                    # default, relative: the monitor is a server node, so /robot1/scan
       source_timeout: 0.5            # s, as the node's
       enabled: true                  # default
+    corner_fl:
+      type: "scan"
+      topic: scan_corner_fl          # relative: /robot1/scan_corner_fl
+      source_timeout: 0.5
+      enabled: true
+    corner_rr:
+      type: "scan"
+      topic: scan_corner_rr
+      source_timeout: 0.5
+      enabled: true
 
 # Always started by navigation_launch.py; used from Phase 5. Minimal, so that it configures: it
 # needs one dock plugin. Phase 5 completes it.

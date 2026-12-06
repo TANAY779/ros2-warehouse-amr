@@ -7,7 +7,7 @@ measures what a run costs the laptop and how fast Gazebo runs. The navigation be
 three more: `goal_set` writes a frozen set of goal poses, `nav_benchmark` drives them with Nav2
 and records the run, and `evaluate_navigation` judges that run from its bag. `safety_scenarios`
 drives the robot into safety situations, a teleop override first, and judges each from its own
-bag. They work in simulation only and steer on, or compare with, Gazebo's ground truth, so they
+bag; since stage S7 it also puts test bodies next to the robot through `gz_world.py`. They work in simulation only and steer on, or compare with, Gazebo's ground truth, so they
 are never part of the robot stack (plan P2-D11).
 
 The package keeps its name, but it holds no automated tests any more: its launch tests were
@@ -29,6 +29,7 @@ is checked by running the system and measuring it, with these tools and with the
 | `scripts/nav_benchmark`, `warehouse_system_tests/nav_benchmark.py` | The `nav_benchmark` command: sends goals to Nav2, starts the recorder and `measure_load` |
 | `scripts/evaluate_navigation`, `warehouse_system_tests/navigation_eval.py` | The `evaluate_navigation` command |
 | `scripts/safety_scenarios`, `warehouse_system_tests/safety_scenarios.py` | The `safety_scenarios` command: its cases, the recorder per case, and the judging from each bag |
+| `warehouse_system_tests/gz_world.py` | Test bodies in the running Gazebo world: create, move and remove them, and list the world's models, through Gazebo's services with the gz-transport Python bindings ([below](#test-bodies-gz_world)) |
 | `warehouse_system_tests/zones.py` | Distances between many points, or robot outlines, and the layout's zone polygons (numpy) |
 | `warehouse_system_tests/bags.py` | Read and write rosbag2 bags (MCAP) with `rosbag2_py`, without a ROS graph |
 | `warehouse_system_tests/ros_helpers.py` | Shared helpers: the controller's parameters from `controllers.yaml`, spinning until a condition holds, message stamps, durations and angles |
@@ -1133,12 +1134,77 @@ controller. Options, none tried:
 - (e) Leave it: every goal still succeeded, goal 2 about 12 s and goal 7 about 7 s later than
   in the runs without the back-and-forth.
 
+### Measured with the corner lidars (stage S7)
+
+Stage S7 gave the robot its two corner lidars
+([revision C](../warehouse_description/README.md#revisions)), and both costmaps and the
+collision monitor read their scans
+([`warehouse_navigation` README](../warehouse_navigation/README.md#three-scans-revision-c)).
+Goals 1-20 ran three times on 2026-12-06, each on a fresh launch, set up as in S6b, then
+`evaluate_navigation --allowed-failures 1`. The third run also recorded the three scans with a
+second recorder, to see what each lidar saw at each stop. That recorder adds 0.09 cores, so the
+load comparison uses the first two runs. No tuned value, field or limit changed.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | Holds: in all, the longest | End error mean / max | Cores: Gazebo / `nav2_container` / `filter_container` / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|---|
+| S6b | 20 of 20 | 616.3 s | 0.081 / 0.082 s | 0.7 s, 0.4 s | 0.055 / 0.119 m | 1.17 / 1.23 / 0.42 / 3.98 | 0.996 (0.966) |
+| S6b check | 20 of 20 | 605.1 s | 0.081 / 0.082 s | 1.0 s, 0.3 s | 0.065 / 0.123 m | 1.11 / 1.17 / 0.40 / 3.76 | 1.000 (0.994) |
+| S6c | 20 of 20 | 597.3 s | 0.082 / 0.082 s | 1.0 s, 0.3 s | 0.057 / 0.126 m | 1.16 / 1.22 / 0.42 / 3.94 | 0.999 (0.984) |
+| S6c check | 20 of 20 | 603.3 s | 0.081 / 0.082 s | 0.9 s, 0.4 s | 0.061 / 0.132 m | 1.13 / 1.18 / 0.40 / 3.80 | 1.000 (0.999) |
+| S7 | 20 of 20 | 600.6 s | 0.082 / 0.082 s | 0.8 s, 0.4 s | 0.062 / 0.131 m | 1.31 / 1.27 / 0.41 / 4.15 | 1.000 (0.995) |
+| S7 check | 20 of 20 | 602.8 s | 0.082 / 0.082 s | 2.3 s, 1.5 s | 0.064 / 0.129 m | 1.30 / 1.26 / 0.42 / 4.15 | 1.000 (0.997) |
+| S7 with the scans | 20 of 20 | 613.3 s | 0.082 / 0.083 s | 1.2 s, 0.5 s | 0.065 / 0.142 m | 1.32 / 1.25 / 0.41 / 4.27 | 0.999 (0.993) |
+
+`evaluate_navigation` printed `9 of 9 navigation checks pass` for each S7 run.
+
+- **Zones as before:** no pose put the outline over a keep-out zone. The nearest it came was
+  0.80-0.84 m from the packers' walkway and 1.00-1.08 m from dock 3's bar box. The robot entered
+  6 of the 10 speed zones, 12 times, and never went over a cap. No `Pose is in keepout zone`.
+- **Stops where they were before:** the collision monitor stopped the robot for an obstacle 5,
+  4 and 4 times, on goals 12, 14, 16 and 19. Each goal's first stop came within 0.1 m of where
+  the runs before S7 stopped on that goal: (-0.4, -1.1) on goal 12, (10.4, 2.1) on goal 14
+  (since S6c), (15.0, 16.8) on goal 16 and (-0.4, 2.5) on goal 19. The check runs of S6b and S6c
+  also stopped on goal 10, at (8.3, 9.3). On goal 16 the first run stopped a second time,
+  0.14 s after the first stop there had ended and 0.06 m further on, as S6c did on goal 14 and
+  S6b's check run on goal 10. No stop was for an invalid source, so no scan was ever older than
+  0.5 s. In the run with the scans, at each stop the puck's nearest point and the front-left
+  lidar's lay within 0.01 m of each other, 0.58-0.68 m from the outline. So it was one object,
+  standing in both planes, and the puck alone saw it as well. Those stops lasted 0.2-0.5 s. The
+  check run's 1.5 s on goal 14 is the longest stop at that place (0.04-0.46 s in the four other
+  runs that stopped there); the robot stood, then drove on. That run recorded no scans, so which
+  lidar's points held it there is not known.
+- **No self-hits while driving:** in the run with the scans, 6,498 scans of each lidar over
+  316.5 m held no point within the outline + 0.01 m. The nearest point any lidar saw lay 0.20 m
+  from the outline.
+- **Goals 2 and 7:** in the first two runs neither needed a recovery, as in S6c: from 0.20 m out
+  they ended after 3.2-3.3 s and 4.1-4.5 s. In the run with the scans goal 2 turned back and
+  forth at the goal: it came in at 0.05 m/s, then took 16.5 s, 15.1 s of it turning in place,
+  with one `Failed to make progress` and one recovery (61.3 s in all, end error 0.116 m), as in
+  S6b's first run. In its last 25 s no lidar saw anything within 1.39 m of the outline, so no
+  obstacle slowed RPP there. It is the open point
+  [above](#measured-after-the-clear-fixes-stage-s6c), now in 3 of the 7 runs with the zones.
+  The recovery's clear came just before the only `Control loop missed its desired rate` of the
+  seven runs: one control cycle at 16.4 Hz instead of 20 Hz. By Nav2 1.3.13's code the two new
+  sources add next to nothing to a clear: a reset clears the layer's maps and its sources'
+  last-update times and subscribes to nothing again (`ObstacleLayer::reset()`,
+  `obstacle_layer.cpp` 778-784). S7 did not time the clears. That run also carried the second
+  recorder.
+- **Load:** the first two runs used 4.15 cores each, against 3.76-3.98 in the four runs of S6b
+  and S6c (mean 3.87): 0.28 more. Gazebo used 0.16 more (1.30-1.31 against a mean of 1.14), to
+  render two more lidars. `nav2_container` used 0.07 more (1.26-1.27 against 1.20): its two voxel
+  layers and the monitor now take 60 more scans a second. The bridges used 0.02 more (0.30-0.31
+  against 0.29). The whole laptop: 4.30-4.37 cores against 3.93-4.53. The plan expected
+  0.1-0.3 cores per robot, and goes back toward one rear lidar if S7 measures more than about
+  0.3 (decision P3-D18): this is under it, but close. The RTF stayed at 1.000.
+- **AMCL** did as before on three survey drives
+  ([`warehouse_navigation` README](../warehouse_navigation/README.md#three-scans-revision-c)).
+
 ## Safety scenarios
 
 `safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
-bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`; Phase 3b adds the
-cases that spawn test bodies round the robot (`coverage`, `turn_in_place`, `stopping`,
-`dropped_box`).
+bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`, and stage S7 the
+first that puts test bodies round the robot, `coverage`; Phase 3b adds `turn_in_place`,
+`stopping` and `dropped_box`.
 
 ```bash
 # Terminal 1: the simulation with Nav2, without windows
@@ -1146,24 +1212,37 @@ ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz
 # Terminal 2, once every node is active [3] (ros2 lifecycle get), the robot standing at its spawn
 ros2 run warehouse_system_tests safety_scenarios --list
 ros2 run warehouse_system_tests safety_scenarios mux_override
+# coverage, with the robot standing on open floor: start the simulation with x:=16 y:=6 yaw:=0
+ros2 run warehouse_system_tests safety_scenarios coverage --empty
+ros2 run warehouse_system_tests safety_scenarios coverage
 ```
+
+`coverage` moves bodies in Gazebo, so it must run in the simulation's `GZ_PARTITION` as well as
+its `ROS_DOMAIN_ID` (a second terminal opened like the first has both).
 
 | Option | Meaning |
 |---|---|
-| `CASE ...` | The cases to run, one after the other: `mux_override` |
+| `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage` |
 | `--list` | List the cases with the stage each comes from, and exit |
 | `--goal LOCATION` | `mux_override`'s goal, a named location of the location registry (`ros2 run warehouse_ops navigate --list` prints them); default `pick_4_07` |
+| `--bearing DEG` | `coverage`: only this bearing (0, 45, ... 315 degrees, counter-clockwise from straight ahead); repeat it for more. Default all 8 |
+| `--height low\|tall` | `coverage`: only the 0.20 m or the 1.0 m post; default both |
+| `--empty` | `coverage`: no post; the robot stands 10 s and no lidar may see it (not with `--bearing` or `--height`) |
+| `--hold SECONDS` | `coverage`: keep each post standing this long after its recording, to look at it in RViz; default 0 |
+| `--world NAME` | `coverage`: Gazebo's world, default `warehouse` |
 | `--out DIR` | The run folder: each case records into `DIR/<case>`, which must not exist yet, and `DIR/results.json` keeps every case's checks and numbers. Default `bags/safety_scenarios_<date>-<time>` in the current folder |
 | `--namespace NS` | The robot, default `robot1` |
 
-**Before the cases** it checks, for up to 60 s, that ground truth arrives, AMCL is active and
-has published `amcl_pose`, `bt_navigator` and the collision monitor are active, the
-`navigate_to_pose` action answers, and `twist_mux` subscribes to `cmd_vel_teleop`. It refuses to
-run while another node publishes on `cmd_vel_teleop`, the teleop window for one: the scenarios
-drive the robot themselves.
+**Before the cases** it checks, for up to 60 s, what they need. Every case needs ground truth.
+A case that drives through Nav2 (`mux_override`) needs AMCL active and its `amcl_pose`
+published, `bt_navigator` and the collision monitor active, the `navigate_to_pose` action
+answering and `twist_mux` subscribing to `cmd_vel_teleop`; such a case refuses to run while
+another node publishes on `cmd_vel_teleop`, the teleop window for one: the scenarios drive the
+robot themselves. `coverage` needs a scan on each lidar's topic instead (`robot.yaml`), and runs
+with or without Nav2.
 
-**Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`:
-ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
+**Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`
+(`coverage` one per placement, below). `mux_override` records ground truth, `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
 `collision_monitor_state`, the `navigate_to_pose` action's status, `/rosout` and, since 3a-runs,
 Nav2's `plan`, which no check uses: it lets `map_timelapse --nav` draw the case (the Phase 3a GIF
 is a `mux_override` run). It waits until the recorder has subscribed, to its own
@@ -1205,8 +1284,10 @@ seconds, the goal's timeout (60 s plus 4 s per metre, as in `nav_benchmark`) in 
 the cancel; the recorder is still stopped, so the bag stays readable.
 
 **Exit codes:** 0 every case passes; 1 a case fails or cannot run (not ready within 60 s, the
-recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal); 2 a usage
-error (an unknown case or location, a docked pose, `DIR/<case>` exists already); 130 Ctrl-C.
+recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal, the robot was
+not standing for `coverage`, Gazebo did not answer); 2 a usage error (an unknown case or
+location, a docked pose, `--empty` with `--bearing` or `--height`, `DIR/<case>` exists already);
+130 Ctrl-C.
 
 **Measured** (2026-11-29, headless, 1 ms, the performance power profile, the robot at its
 spawn): `mux_override` passed 3 of 3 checks. The override started at 0.96 m/s, 4.5 s
@@ -1220,3 +1301,117 @@ was still speeding up: it stood after 0.62 s, Nav2 came back after 0.53 s, and t
 succeeded; the trigger is 0.95 m/s since, so the case tests the stop from near the top speed.
 Stage 3a-runs ran the case once more: 3 of 3, the robot stood after 0.70 s and Nav2 came back
 after 0.54 s ([Phase 3a acceptance runs](#phase-3a-acceptance-runs)).
+
+**coverage** (stage S7): does a post next to the standing robot show in the scans? The robot
+stands on open floor, as at the plan's spawn `x:=16 y:=6 yaw:=0`, 3.7 m from the nearest rack;
+Nav2 may run, but the case does not need it.
+
+1. A post 0.07 m thick stands with its nearest point 0.02 m outside the outline, at each of 8
+   bearings round the robot (0, 45, ... 315 degrees, counter-clockwise from straight ahead),
+   first 1.0 m tall, then 0.20 m: 16 placements. Its centre lies on the ray at that bearing, as
+   near the robot as the 0.02 m allow: 0.375 m out ahead and behind, 0.295 m to the sides,
+   (±0.295, ±0.295) on the diagonals. One post per height is created, moved from bearing to
+   bearing and removed ([gz_world](#test-bodies-gz_world)); after each step the case reads
+   Gazebo's model list, which must hold the world's own models and the post.
+2. Each placement waits 0.5 s of sim time, then records the three scans and ground truth into
+   `DIR/coverage/<bearing>_<height>`: the recorder's start-up wait of 3 s and 1 s more, about
+   40 scans per lidar.
+3. Each scan becomes points round the robot with the lidar's place in `robot.yaml`
+   (`Lidar.to_base`), keeping only the readings between `range_min` and `range_max`, as the
+   collision monitor does. A point within 0.10 m of the post's centre is the post's.
+
+| Check (plan §3.4) | Limit |
+|---|---|
+| Each placement | In every scan of one lidar, at least 8 of the post's points inside the 0.48 m circle: twice the collision monitor's `min_points` (4), and the circle a robot turning in place keeps clear (the corner radius 0.40 m and the rotation margin 0.08 m, plan §2.6). No other point inside the circle, and no point other than the post's within the outline + 0.01 m |
+| The end | Gazebo's model list is the world's own again |
+
+Why a 0.20 m post: it reaches above the corner lidars' plane (0.17 m) but not the puck's
+(0.34 m), so only the corner lidars can see it. Why the post's own points are never self-hits:
+the post stands 0.02 m from the outline, and with 0.01 m of range noise some of its points land
+within 0.01 m of the outline.
+
+`--empty` puts no post: the robot stands for 10 s of sim time, and each lidar must show no point
+within the outline + 0.01 m in at least 90 scans. Unloaded, nothing of the robot is in any scan,
+so the robot needs no scan filter (plan Q1 (C)).
+
+**Measured** (2026-12-06, headless, 1 ms, the performance power profile, Nav2 running, the
+robot at x 16, y 6): `coverage --empty` passed 4 of 4, with 0 points within the outline + 0.01 m
+in 131 scans of each lidar; the nearest point lay 3.45 m outside the outline, on a rack.
+`coverage` passed 17 of 17 and took 2 min for the 16 placements. The post's points inside the
+circle, per scan, from the puck (`scan`), the front-left (`fl`) and the rear-right (`rr`) corner
+lidar:
+
+| Bearing | 1.0 m post: puck, fl, rr | 0.20 m post: puck, fl, rr |
+|---|---|---|
+| 0° (ahead) | 16, 36, 0 | 0, 36, 0 |
+| 45° | 27, 97, 0 | 0, 97, 0 |
+| 90° (left) | 20, 26, 0 | 0, 26, 0 |
+| 135° | 13, 14, 4 | 0, 14, 4 |
+| 180° (behind) | 13, 0, 36 | 0, 0, 36 |
+| 225° | 13, 0, 97 | 0, 0, 97 |
+| 270° (right) | 20, 0, 26 | 0, 0, 26 |
+| 315° | 27, 4, 14 | 0, 4, 14 |
+
+- Each count was the same in every scan of its placement (40-66 scans; the recorder took longer
+  to start at two placements). A ray hits the post or misses it whatever the noise, which only
+  moves the point along the ray.
+- The counts follow from the geometry, 0.5° per ray: at 45° the post stands 0.085 m from the
+  front-left lidar and fills 2 asin(0.035 / 0.085) = 48.6° of its view, 97 rays. The fewest from
+  the best lidar, 14, are at 135° and 315°, next to the two corners without a lidar: the post is
+  0.59 m from the far corner's lidar there, and the near one's edge ray only grazes it (4).
+- Every placement showed in a corner lidar with 14 points or more; the puck saw the tall post
+  only (13-27 points), never the low one.
+
+The plan's See it, `coverage --bearing 180 --height low`, put the low post 0.375 m behind the
+robot: `scan_corner_rr` held 36 of its points in each of 41 scans, a short arc on the side of
+the post that faces that lidar. `scan_corner_fl` and `scan` held none: the post lies outside the
+front-left lidar's view, which ends 3° short of straight behind it, and the puck's plane passes
+0.14 m over it. Apart from the post, all three scans showed only racks, 3.4 m and more away.
+This run was headless, so these come from its bag; `nav.rviz` and `robot.rviz` draw the same
+three scans. Add `--hold 30` to keep the post standing while you look.
+
+### Test bodies: gz_world
+
+`gz_world.World('warehouse')` reaches the running world through Gazebo's own services, with the
+gz-transport Python bindings (`gz.transport13`, `gz.msgs10`) that `measure_load` uses as well;
+no ROS bridge is involved. Every world of the project loads both systems that serve them
+(`warehouse_layout`'s `world.py`):
+
+| Service | Request, answer | System |
+|---|---|---|
+| `/world/<world>/create` | `EntityFactory`, `Boolean` | UserCommands |
+| `/world/<world>/set_pose` | `Pose`, `Boolean` | UserCommands |
+| `/world/<world>/remove` | `Entity`, `Boolean` | UserCommands |
+| `/world/<world>/scene/info` | `Empty`, `Scene` | SceneBroadcaster |
+| `/world/<world>/pose/info` (a topic) | `Pose_V` | SceneBroadcaster |
+
+```python
+from warehouse_system_tests import gz_world
+
+world = gz_world.World('warehouse')
+world.wait_until_ready()                     # the model list, once Gazebo answers
+world.create('test_body_post', gz_world.post_sdf('test_body_post', 0.035, 0.20), 16.4, 6.0)
+world.set_pose('test_body_post', 16.0, 6.4)
+world.remove('test_body_post')
+```
+
+What it does, and why (measured with Gazebo Harmonic and Jazzy's gz-transport, stage S7):
+
+- **It waits for the change.** A true answer only means that Gazebo accepted the request; the
+  change happens in a later step. So `create()` and `remove()` return once the model list has
+  or no longer has the name, and `set_pose()` once the model stands at the new pose, within 1 mm
+  and 1 mrad. Each took about 0.1 s.
+- **Poses come from `pose/info`.** `scene/info` keeps the pose a model was created with: after a
+  `set_pose()` it still shows the old one.
+- **It never asks while it listens.** The first request to a service waits for gz-transport's
+  discovery, and while the process subscribes to any gz topic, such a request got no answer at
+  all (3 s timeouts, against 0.2 s without the subscription). So `wait_until_ready()` asks first,
+  and `set_pose()` subscribes to `pose/info` only after Gazebo has answered.
+- **The bodies are visual only and static.** `gpu_lidar` renders visuals, so the lidars see them;
+  the physics engine does not, so a body never pushes the robot. With a collision, the post at
+  90° would overlap the left wheel, whose collision sphere reaches 0.275 m out. `set_pose()`
+  moves static models too.
+- **Names.** Every body a scenario makes is called `test_body_...`; `coverage` removes those an
+  interrupted run left behind before it starts, and says so.
+- **The partition.** gz-transport finds the simulation through `GZ_PARTITION`, so the tool needs
+  the simulation's (an unset one is a partition too, the default).

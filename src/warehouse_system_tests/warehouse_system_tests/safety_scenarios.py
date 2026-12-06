@@ -19,15 +19,19 @@ Usage::
 
     ros2 run warehouse_system_tests safety_scenarios mux_override [--goal LOCATION]
         [--out DIR] [--namespace robot1]
+    ros2 run warehouse_system_tests safety_scenarios coverage [--bearing DEG ...]
+        [--height low|tall] [--empty] [--hold SECONDS] [--world warehouse]
     ros2 run warehouse_system_tests safety_scenarios --list
 
 A test tool for the simulation, like nav_benchmark: it reads Gazebo's ground truth, so it is
 never part of the robot stack (plan P2-D11, P3-D21). Each case records its own bag
-(``ros2 bag record --use-sim-time`` into DIR/<case>), runs, stops the recorder and is judged
-from the bag, with a [PASS] or [FAIL] line per limit; the run ends with one line per case, and
-DIR/results.json keeps the numbers. CASES holds the cases. Stage S5 brings the first one; Phase
-3b adds the others of plan §3.4 (coverage in S7, turn_in_place in S8a, stopping and dropped_box
-in S8b), which spawn test bodies round the robot.
+(``ros2 bag record --use-sim-time`` into DIR/<case>; coverage one per placement, in that
+folder), runs, stops the recorder and is judged from the bag, with a [PASS] or [FAIL] line per
+limit; the run ends with one line per case, and DIR/results.json keeps the numbers. CASES holds
+the cases: mux_override (stage S5) and coverage (S7); Phase 3b adds the others of plan §3.4
+(turn_in_place in S8a, stopping and dropped_box in S8b). Test bodies are made, moved and
+removed in Gazebo through gz_world.py, so the tool must run with the simulation's GZ_PARTITION
+as well as its ROS_DOMAIN_ID.
 
 **mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back. With
 ``sim.launch.py world:=warehouse navigation:=true`` running and the robot standing:
@@ -47,6 +51,29 @@ commands reach the base (cmd_vel) again at most 0.7 s after the last one; the go
 Nav2's commands are told from teleop's by their stamps: twist_mux and the collision monitor pass
 the stamp on unchanged, and the velocity smoother stamps each command with its own time.
 
+**coverage** (stage S7): does a post next to the standing robot show in the scans? With the
+simulation running and the robot standing on open floor (plan: ``x:=16 y:=6 yaw:=0``; Nav2 may
+run, but this case does not need it):
+
+1. A post 0.07 m thick stands with its nearest point 0.02 m outside the outline, at each of 8
+   bearings round the robot (0, 45, ... 315 degrees, counter-clockwise from straight ahead),
+   first 1.0 m tall, then 0.20 m: 16 placements. One post per height is created, moved from
+   bearing to bearing and removed (gz_world.py); after each step Gazebo's model list is read.
+2. Each placement records about 4 s of the three scans and ground truth into its own bag.
+3. Each scan is turned into points round the robot with the lidar's place in robot.yaml, and
+   only readings between range_min and range_max count, as in the collision monitor.
+
+Pass (plan section 3.4): at every placement, at least 8 points (twice the collision monitor's
+min_points) of the post inside the 0.48 m circle (the corner radius plus the rotation margin)
+in every scan of one lidar; and Gazebo's model list back to the world's own at the end. Why a
+0.20 m post: it is below the puck's plane (0.34 m) and above the corner lidars' (0.17 m), so
+only the corner lidars can see it.
+
+``--empty`` puts no post: the robot stands for 10 s and each lidar must show no point within
+the outline + 0.01 m (no self-hits: unloaded, nothing of the robot is in any scan, so the robot
+needs no scan filter). ``--bearing`` and ``--height`` choose placements, and ``--hold`` keeps each
+post standing after its recording, to look at it in RViz.
+
 **Clocks.** The node runs on sim time, because its commands must carry the base's clock (plan
 R1); like drive_route it pays for every /clock message, about 0.3 of a core. Waits for ROS
 (answers, the recorder) are in wall-clock seconds, the goal's timeout in sim time.
@@ -56,7 +83,8 @@ recorder stopped, and the tool exits with 130; a second one leaves at once, but 
 still stopped, so the bag stays readable.
 
 Exit codes: 0 every case passes; 1 a case fails or cannot run (Nav2 not ready, the recorder did
-not start, the robot never drove fast enough); 2 a usage error; 130 Ctrl-C.
+not start, the robot never drove fast enough, Gazebo did not answer); 2 a usage error; 130
+Ctrl-C.
 """
 
 import argparse
@@ -92,6 +120,10 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
+from sensor_msgs.msg import LaserScan
+from warehouse_description import robot_config
+from warehouse_system_tests import bags
+from warehouse_system_tests import gz_world
 from warehouse_system_tests import navigation_eval
 from warehouse_system_tests import ros_helpers as rh
 from warehouse_system_tests.nav_benchmark import AMCL_POSE_QOS
@@ -127,6 +159,21 @@ HANDBACK_LIMIT = 0.7             # s from the last zero command until Nav2 reach
 # it lets map_timelapse --nav draw the run (the Phase 3a GIF is this case).
 MUX_TOPICS = ('ground_truth/odom', 'cmd_vel', 'cmd_vel_mux', 'cmd_vel_smoothed', TELEOP_TOPIC,
               'collision_monitor_state', 'navigate_to_pose/_action/status', 'plan')
+
+# coverage (plan S7, section 3.4).
+POST_RADIUS = 0.035              # m: a 0.07 m post. Between the outline and the 0.40 m corner
+#                                  circle there is only 0.061 m at the diagonals.
+POST_CLEARANCE = 0.02            # m from the outline to the post's nearest point
+POST_HEIGHTS = {'tall': 1.0, 'low': 0.20}   # m; the low one: under the puck's plane only
+BEARINGS = tuple(range(0, 360, 45))         # degrees, counter-clockwise from straight ahead
+MIN_POINTS = 8                   # twice the collision monitor's min_points (4)
+POST_NEAR = 0.10                 # m from the post's centre: a point there is the post's
+SELF_HIT_MARGIN = 0.01           # m round the outline: a point within it is the robot's own
+STAND_SPEED = 0.01               # m/s by ground truth: the robot stands
+SETTLE_TIME = 0.5                # s of sim time after a post appears or moves, before recording
+RECORD_TIME = 1.0                # s of sim time recorded per placement, after the recorder starts
+EMPTY_TIME = 10.0                # s of sim time recorded by --empty (plan S7)
+TRUTH_TOPIC = 'ground_truth/odom'
 
 # Waiting, in wall-clock seconds.
 READY_WAIT = 60.0                # for Nav2, AMCL, twist_mux and the monitor
@@ -247,6 +294,7 @@ class Scenarios(Node):
         self.goal_handle = None          # the active goal, until it ends
         self.recorder = None
         self._state_clients = {}
+        self._scans_seen = {}            # scan topic -> has a scan arrived (watch_scans)
         # Every wait returns at least every SPIN_STEP, on the steady clock, so a Ctrl-C is seen
         # even while the simulation stands.
         self.create_timer(SPIN_STEP, lambda: None, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -270,6 +318,11 @@ class Scenarios(Node):
         pose = self.truth.pose.pose
         return pose.position.x, pose.position.y
 
+    def pose2d(self):
+        """Return the newest ground-truth pose as (x, y, yaw) in the world (map) frame."""
+        pose = self.truth.pose.pose
+        return pose.position.x, pose.position.y, rh.yaw_of(pose.orientation)
+
     def check_clock(self):
         """Raise CaseError if ground truth stopped arriving: the simulation stopped."""
         if time.monotonic() - self.truth_arrived > CLOCK_TIMEOUT:
@@ -288,16 +341,40 @@ class Scenarios(Node):
             rclpy.spin_once(self, timeout_sec=min(SPIN_STEP, left))
         return True
 
+    def wait_sim(self, seconds):
+        """Spin for ``seconds`` of sim time; CaseError if the simulation stops meanwhile."""
+        end = self.now_s() + seconds
+
+        def passed():
+            self.check_clock()
+            return self.now_s() >= end
+        self.spin_until(passed, seconds * 20.0 + CLOCK_TIMEOUT)
+
     # Readiness.
 
-    def wait_until_ready(self):
-        """Wait until AMCL, Nav2, the collision monitor and twist_mux are there; else CaseError."""
-        print(f'Checking AMCL, Nav2, the collision monitor and twist_mux in '
-              f'{self.get_namespace()} (for up to {READY_WAIT:g} s)')
-        checks = (self._ground_truth, lambda: self._active('amcl'), self._localized,
-                  lambda: self._active('bt_navigator'),
-                  lambda: self._active('collision_monitor'), self._action_server,
-                  self._mux_listens)
+    def wait_until_ready(self, cases):
+        """
+        Wait until what the cases need is there; else CaseError.
+
+        Every case needs ground truth. A case with ``needs_nav2`` drives through Nav2 and
+        twist_mux, so it needs AMCL, Nav2, the collision monitor and twist_mux; a case with
+        ``scan_topics`` needs a scan on each.
+        """
+        nav2 = any(case.needs_nav2 for case in cases)
+        scans = sorted({topic for case in cases for topic in case.scan_topics})
+        needed = (['AMCL, Nav2, the collision monitor and twist_mux'] if nav2 else []) + \
+            ([f'the scans ({", ".join(scans)})'] if scans else [])
+        print('Checking ground truth' + ''.join(f' and {text}' for text in needed) +
+              f' in {self.get_namespace()} (for up to {READY_WAIT:g} s)')
+        checks = [self._ground_truth]
+        if nav2:
+            checks += [lambda: self._active('amcl'), self._localized,
+                       lambda: self._active('bt_navigator'),
+                       lambda: self._active('collision_monitor'), self._action_server,
+                       self._mux_listens]
+        if scans:
+            self.watch_scans(scans)
+            checks.append(self._scans_arrive)
         started = time.monotonic()
         shown = None
         while True:
@@ -310,6 +387,11 @@ class Scenarios(Node):
                 print(f'  waiting ({time.monotonic() - started:.0f} s): {missing}')
                 shown = missing
             self.spin_until(lambda: False, 0.5)
+        x, y = self.position()
+        if not nav2:
+            print(f'Ready: ground truth x {x:.2f}, y {y:.2f}; a scan on each of '
+                  f'{len(scans)} topics')
+            return
         others = [f'{endpoint.node_namespace.rstrip("/")}/{endpoint.node_name}'
                   for endpoint in self.get_publishers_info_by_topic(self.teleop.topic_name)
                   if endpoint.node_name != self.get_name()]
@@ -317,9 +399,26 @@ class Scenarios(Node):
             raise CaseError(f'{", ".join(others)} also publishes on {self.teleop.topic_name}: '
                             'close it (the teleop window?), the scenarios drive the robot '
                             'themselves')
-        x, y = self.position()
         print(f'Ready: ground truth x {x:.2f}, y {y:.2f}; {self.prefix}navigate_to_pose answers; '
               f'{MUX_NODE} listens on {self.teleop.topic_name}')
+
+    def watch_scans(self, topics):
+        """Subscribe to scan topics (relative), to know that each delivers."""
+        for topic in topics:
+            if topic not in self._scans_seen:
+                self._scans_seen[topic] = False
+                self.create_subscription(
+                    LaserScan, topic,
+                    lambda message, topic=topic: self._scans_seen.__setitem__(topic, True),
+                    qos_profile_sensor_data)
+
+    def _scans_arrive(self):
+        if not self.spin_until(lambda: all(self._scans_seen.values()), ANSWER_WAIT):
+            missing = [self.prefix + topic for topic, seen in self._scans_seen.items()
+                       if not seen]
+            return (f'no scan on {", ".join(missing)}: is the simulation running a revision C '
+                    'robot (robot.yaml) with its bridge?')
+        return None
 
     def _ground_truth(self):
         if not self.spin_until(lambda: self.truth is not None, ANSWER_WAIT):
@@ -387,6 +486,7 @@ class Scenarios(Node):
         print(f'Recording {len(names)} topics into {bag} (sim time)')
         self.recorder = Child('recorder', command)
         teleop = self.teleop.topic_name
+        records_teleop = TELEOP_TOPIC in topics
 
         def recording():
             if not self.recorder.running():
@@ -395,11 +495,11 @@ class Scenarios(Node):
             missing = [name for name in names if self.get_publishers_info_by_topic(name)
                        and not any(endpoint.node_name == RECORDER_NODE for endpoint
                                    in self.get_subscriptions_info_by_topic(name))]
-            # This node's own publisher must be matched with the recorder too, so the bag holds
-            # the first teleop command.
+            # When teleop is recorded, this node's own publisher must be matched with the
+            # recorder too, so the bag holds the first teleop command.
             listed = self.get_subscriptions_info_by_topic(teleop)
-            return (os.path.isdir(bag) and not missing
-                    and self.teleop.get_subscription_count() >= len(listed))
+            matched = not records_teleop or self.teleop.get_subscription_count() >= len(listed)
+            return os.path.isdir(bag) and not missing and matched
 
         if not self.spin_until(recording, RECORDER_WAIT):
             raise CaseError(f'the recorder is not recording after {RECORDER_WAIT:g} s\n'
@@ -474,6 +574,8 @@ class MuxOverride:
     stage = 'S5'
     summary = ('zero commands on cmd_vel_teleop at 20 Hz for 2 s during a goal: the robot stops, '
                'Nav2 drives on afterwards')
+    needs_nav2 = True
+    scan_topics = ()
 
     def __init__(self, args):
         self.goal_name = args.goal
@@ -616,7 +718,261 @@ class MuxOverride:
         ]
 
 
-CASES = {case.name: case for case in (MuxOverride,)}
+# ----------------------------------------------------------------------------- coverage
+
+
+def outline_gap(robot, x, y):
+    """Return how far a point in base_footprint lies outside the outline [m]; 0 inside it."""
+    return math.hypot(max(abs(x) - robot.half_length, 0.0), max(abs(y) - robot.half_width, 0.0))
+
+
+def post_centre(robot, bearing):
+    """
+    Return (x, y) in base_footprint of the coverage post's centre at a bearing [degrees].
+
+    The centre lies on the ray from the robot's centre at that bearing, as near as it can be with
+    the post's nearest point POST_CLEARANCE from the outline (plan section 3.4, as the plan's
+    geom_check.py places it): 0.375 m out at 0 degrees, 0.295 m at 90 and (0.295, 0.295) at 45.
+    Placed 0.02 m out along the ray instead, the post at 45 degrees would stand 4 mm from the
+    outline's side.
+    """
+    c, s = math.cos(math.radians(bearing)), math.sin(math.radians(bearing))
+    need = POST_RADIUS + POST_CLEARANCE
+    near, far = 0.0, robot.r_circumscribed + need
+    for _ in range(50):          # bisection, to far below a micrometre
+        middle = (near + far) / 2.0
+        if outline_gap(robot, middle * c, middle * s) >= need:
+            far = middle
+        else:
+            near = middle
+    return far * c, far * s
+
+
+@dataclass
+class SourceCounts:
+    """What one lidar's scans in a bag showed, scan by scan (counts of points)."""
+
+    topic: str
+    post: list = field(default_factory=list)        # of the post, inside the circle
+    # The others are not the post's: a post 0.02 m out with 0.01 m of range noise puts some of
+    # its own points within SELF_HIT_MARGIN of the outline.
+    others: list = field(default_factory=list)      # inside the circle
+    self_hits: list = field(default_factory=list)   # within the outline + SELF_HIT_MARGIN
+    nearest: float = math.inf     # m: the nearest of them, outside the outline
+
+    def span(self, values):
+        return f'{min(values)}-{max(values)}' if values else 'no scans'
+
+
+def scan_counts(bag, namespace, robot, post=None):
+    """
+    Count the points of every scan in a bag, per lidar: {lidar name: SourceCounts}.
+
+    The points are the readings between range_min and range_max, placed round the robot with
+    the lidar's position in robot.yaml (Lidar.to_base), as the collision monitor counts them.
+    ``post`` is the post's centre (x, y) in base_footprint, or None.
+    """
+    prefix = namespace.rstrip('/') + '/'
+    lidars = {prefix + lidar.topic: lidar for lidar in robot.lidars}
+    counts = {lidar.name: SourceCounts(prefix + lidar.topic) for lidar in robot.lidars}
+    circle = robot.rotation_circle_radius
+    for topic, scan, _ in bags.read(bag, list(lidars)):
+        lidar = lidars[topic]
+        found = counts[lidar.name]
+        xs, ys = lidar.to_base(scan.ranges, scan.angle_min, scan.angle_increment)
+        on_post = others = self_hits = 0
+        for x, y in zip(xs, ys):
+            inside = math.hypot(x, y) <= circle
+            if post is not None and math.dist((x, y), post) <= POST_NEAR:
+                on_post += inside
+                continue
+            gap = outline_gap(robot, x, y)
+            found.nearest = min(found.nearest, gap)
+            self_hits += gap <= SELF_HIT_MARGIN
+            others += inside
+        found.post.append(on_post)
+        found.others.append(others)
+        found.self_hits.append(self_hits)
+    return counts
+
+
+def truth_moved(bag, namespace):
+    """Return how far the robot moved during a bag, by ground truth [m] (0 without any)."""
+    first, moved = None, 0.0
+    for _, odometry, _ in bags.read(bag, [namespace.rstrip('/') + '/' + TRUTH_TOPIC]):
+        p = odometry.pose.pose.position
+        first = first or (p.x, p.y)
+        moved = max(moved, math.dist(first, (p.x, p.y)))
+    return moved
+
+
+class Coverage:
+    """
+    A post next to the standing robot at 8 bearings, tall and low: is it in the scans? (S7).
+
+    With ``--empty``, no post: no lidar may see the robot itself.
+    """
+
+    name = 'coverage'
+    stage = 'S7'
+    summary = ('a 0.07 m post 0.02 m outside the outline at 8 bearings, 1.0 m and 0.20 m tall: '
+               f'{MIN_POINTS} points in the 0.48 m circle from one lidar; --empty: no self-hits')
+    needs_nav2 = False
+
+    def __init__(self, args):
+        self.robot = robot_config.load()       # ValueError: a usage error, before ROS starts
+        self.world_name = args.world
+        self.empty = args.empty
+        self.hold = args.hold
+        if self.empty and (args.bearing or args.height):
+            raise ValueError('--empty puts no post: leave out --bearing and --height')
+        self.bearings = sorted(set(args.bearing or BEARINGS))
+        self.heights = [name for name in POST_HEIGHTS if not args.height or name in args.height]
+        self.scan_topics = tuple(lidar.topic for lidar in self.robot.lidars)
+        self.recorded = (*self.scan_topics, TRUTH_TOPIC)
+
+    def run(self, node, bag):
+        """Run the case with ``node`` (Scenarios); the bags go into the folder ``bag``."""
+        result = CaseResult(self.name, bag=bag)
+        circle = self.robot.rotation_circle_radius
+        world = gz_world.World(self.world_name)
+        try:
+            own = world.wait_until_ready()
+            leftovers = [name for name in own if name.startswith(gz_world.TEST_BODY_PREFIX)]
+            for name in leftovers:
+                world.remove(name)
+            if leftovers:
+                result.info.append(f'removed {len(leftovers)} test bodies an earlier run left '
+                                   f'behind: {", ".join(leftovers)}')
+                own = world.models()
+        except gz_world.GzError as error:
+            raise CaseError(str(error)) from None
+        if node.speed() > STAND_SPEED:
+            raise CaseError(f'the robot drives {node.speed():.2f} m/s: coverage needs it '
+                            'standing (no goal, no teleop)')
+        x, y, yaw = node.pose2d()
+        print(f'\n{self.name}: the robot stands at x {x:.2f}, y {y:.2f}, yaw '
+              f'{math.degrees(yaw):.1f} deg; Gazebo\'s world {self.world_name} holds '
+              f'{len(own)} models; the circle is {circle:.2f} m')
+        os.makedirs(bag, exist_ok=True)
+        result.numbers.update(robot_pose=[round(x, 3), round(y, 3), round(yaw, 4)],
+                              models=len(own), circle_m=round(circle, 3), placements=[])
+        if self.empty:
+            self._empty(node, result, bag)
+        else:
+            for height in self.heights:
+                self._posts(node, world, result, bag, own, height, (x, y, yaw))
+        try:
+            models = world.models()
+        except gz_world.GzError as error:
+            raise CaseError(str(error)) from None
+        extra = sorted(set(models) - set(own))
+        missing = sorted(set(own) - set(models))
+        result.checks.append(Check(
+            "Gazebo's model list is back to the world's own models", models == own,
+            f'{len(models)} models' + (f'; extra {", ".join(extra)}' if extra else '') +
+            (f'; missing {", ".join(missing)}' if missing else '')))
+        return result
+
+    def _posts(self, node, world, result, folder, own, height, robot_pose):
+        """Put the post of one height at each bearing in turn, record and judge each."""
+        name = f'{gz_world.TEST_BODY_PREFIX}post_{height}'
+        rx, ry, ryaw = robot_pose
+        created = False
+        try:
+            for bearing in self.bearings:
+                px, py = post_centre(self.robot, bearing)
+                wx = rx + px * math.cos(ryaw) - py * math.sin(ryaw)
+                wy = ry + px * math.sin(ryaw) + py * math.cos(ryaw)
+                if not created:
+                    world.create(name, gz_world.post_sdf(name, POST_RADIUS, POST_HEIGHTS[height]),
+                                 wx, wy)
+                    created = True
+                else:
+                    world.set_pose(name, wx, wy)
+                models = world.models()
+                if models != sorted(own + [name]):
+                    raise CaseError(f"Gazebo's model list is not the world's own plus {name}: "
+                                    f'{len(models)} models')
+                label = f'{bearing:03d}_{height}'
+                print(f'  {label}: the {POST_HEIGHTS[height]:.2f} m post at ({px:+.3f}, '
+                      f'{py:+.3f}) m from the robot, {math.hypot(px, py):.3f} m out '
+                      f'(x {wx:.3f}, y {wy:.3f} in the world)')
+                node.wait_sim(SETTLE_TIME)
+                bag = os.path.join(folder, label)
+                node.start_recorder(bag, self.recorded)
+                node.wait_sim(RECORD_TIME)
+                if self.hold > 0.0:
+                    print(f'  holding the post for {self.hold:g} s: look at it in RViz')
+                    node.spin_until(lambda: False, self.hold)
+                node.stop_recorder(bag)
+                self._judge_post(result, bag, node.get_namespace(), bearing, height, (px, py))
+        except gz_world.GzError as error:
+            raise CaseError(str(error)) from None
+        finally:
+            if created:
+                try:
+                    world.remove(name)
+                except gz_world.GzError as error:
+                    print(f'warning: {name} stays in the world: {error}', file=sys.stderr)
+
+    def _judge_post(self, result, bag, namespace, bearing, height, post):
+        """One placement's check: some lidar sees the post with MIN_POINTS in every scan."""
+        counts = scan_counts(bag, namespace, self.robot, post)
+        least = {name: min(found.post) if found.post else 0 for name, found in counts.items()}
+        best = max(least, key=least.get)
+        others = sum(sum(found.others) for found in counts.values())
+        self_hits = sum(sum(found.self_hits) for found in counts.values())
+        moved = truth_moved(bag, namespace)
+        seen = ', '.join(f'{name} {found.span(found.post)} in {len(found.post)} scans'
+                         for name, found in counts.items())
+        notes = ''.join([f'; {others} other points in the circle' if others else '',
+                         f'; {self_hits} self-hits' if self_hits else '',
+                         f'; the robot moved {moved:.3f} m' if moved > 0.005 else ''])
+        result.checks.append(Check(
+            f'{bearing:3d} deg, {height} post ({POST_HEIGHTS[height]:.2f} m): at least '
+            f'{MIN_POINTS} of its points in the {self.robot.rotation_circle_radius:.2f} m circle '
+            'in every scan of one lidar',
+            least[best] >= MIN_POINTS and not others and not self_hits,
+            f'{best} {least[best]} at least; the post\'s points per scan: {seen}{notes}'))
+        result.numbers['placements'].append({
+            'bearing_deg': bearing, 'height': height, 'post_m': [round(v, 4) for v in post],
+            'bag': bag, 'least_by_lidar': least,
+            'most_by_lidar': {name: max(found.post) if found.post else 0
+                              for name, found in counts.items()},
+            'scans_by_lidar': {name: len(found.post) for name, found in counts.items()},
+            'other_points': others, 'self_hits': self_hits, 'moved_m': round(moved, 4)})
+
+    def _empty(self, node, result, folder):
+        """--empty: record EMPTY_TIME standing; no lidar may show a point near the outline."""
+        bag = os.path.join(folder, 'empty')
+        print(f'  empty: no post; recording {EMPTY_TIME:g} s of sim time standing')
+        node.start_recorder(bag, self.recorded)
+        node.wait_sim(EMPTY_TIME)
+        node.stop_recorder(bag)
+        counts = scan_counts(bag, node.get_namespace(), self.robot)
+        moved = truth_moved(bag, node.get_namespace())
+        result.info.append(f'the robot moved {moved:.3f} m while recording (ground truth)')
+        empty = {}
+        for lidar in self.robot.lidars:
+            found = counts[lidar.name]
+            hits = sum(found.self_hits)
+            enough = len(found.self_hits) >= EMPTY_TIME * lidar.update_rate * 0.9
+            in_circle = sum(found.others)
+            crowded = f'; {in_circle} points inside the circle (not open floor?)'
+            result.checks.append(Check(
+                f'{lidar.name} ({found.topic}): no point within the outline + '
+                f'{SELF_HIT_MARGIN:g} m in at least {EMPTY_TIME:g} s of scans',
+                hits == 0 and enough,
+                f'{hits} points in {len(found.self_hits)} scans; the nearest point '
+                f'{found.nearest:.3f} m outside the outline' + (crowded if in_circle else '')))
+            empty[lidar.name] = {'scans': len(found.self_hits), 'self_hits': hits,
+                                 'nearest_m': round(found.nearest, 4),
+                                 'points_in_circle': in_circle}
+        result.numbers.update(empty=empty, empty_bag=bag, moved_m=round(moved, 4))
+
+
+CASES = {case.name: case for case in (MuxOverride, Coverage)}
 
 
 # ----------------------------------------------------------------------------- the command
@@ -626,7 +982,7 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog='safety_scenarios',
         description='Drive the robot into safety situations in Gazebo and judge each case from '
-                    'its own bag (simulation with navigation:=true; a test tool).',
+                    'its own bag (a test tool; mux_override needs navigation:=true).',
         epilog='Exit codes: 0 every case passes; 1 a case fails or cannot run; 2 a usage error; '
                '130 Ctrl-C.')
     parser.add_argument('cases', nargs='*', metavar='CASE',
@@ -635,6 +991,20 @@ def _parser():
     parser.add_argument('--goal', default=DEFAULT_GOAL, metavar='LOCATION',
                         help='mux_override: the goal, a named location of the location registry '
                              '(default %(default)s)')
+    parser.add_argument('--bearing', type=int, action='append', choices=BEARINGS, metavar='DEG',
+                        help='coverage: only this bearing, degrees counter-clockwise from '
+                             'straight ahead (0, 45, ... 315); repeat for more (default all 8)')
+    parser.add_argument('--height', action='append', choices=sorted(POST_HEIGHTS),
+                        help='coverage: only the low (0.20 m) or the tall (1.0 m) post; repeat '
+                             'for both (default both)')
+    parser.add_argument('--empty', action='store_true',
+                        help='coverage: no post; stand 10 s and count the points within the '
+                             'outline + 0.01 m (self-hits)')
+    parser.add_argument('--hold', type=float, default=0.0, metavar='SECONDS',
+                        help='coverage: keep each post standing this long after its recording, '
+                             'to look at it in RViz (default 0)')
+    parser.add_argument('--world', default='warehouse',
+                        help="coverage: Gazebo's world name (default %(default)s)")
     parser.add_argument('--out', metavar='DIR',
                         help='the run folder; each case records DIR/<case> (default: '
                              'bags/safety_scenarios_<date>-<time> under the current folder)')
@@ -689,7 +1059,7 @@ def run(argv, args, cases, out):
     started = datetime.datetime.now().isoformat(timespec='seconds')
     try:
         node = Scenarios('/' + args.namespace.strip('/'), ctrl_c)
-        node.wait_until_ready()
+        node.wait_until_ready(cases)
         for case in cases:
             bag = os.path.join(out, case.name)
             try:

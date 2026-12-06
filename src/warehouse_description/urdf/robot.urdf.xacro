@@ -1,16 +1,17 @@
 <?xml version="1.0"?>
 <!--
-  Warehouse tote AMR, revision B (docs/PROJECT_PLAN.md §2.6): a diff-drive base in safety
+  Warehouse tote AMR, revision C (docs/PROJECT_PLAN.md §2.6): a diff-drive base in safety
   yellow and charcoal with a tote tray on its deck, a 360 degree lidar puck at the front of the
-  deck and an IMU.
+  deck, two 264 degree corner lidars in a groove round the body (front-left and rear-right,
+  scan plane 0.17 m) and an IMU.
 
   Files, with one macro per part (each part with its own colour is its own link,
   materials.xacro):
     base.xacro    base_footprint, base_link: the charcoal chassis, the collision box, the inertia
-    body.xacro    the chassis visuals, the yellow shell and the front and rear bumpers
+    body.xacro    the chassis visuals, the yellow shell, the groove and the bumpers
     deck.xacro    the tote tray, the emergency-stop button and the status light
     drive.xacro   the wheels (tyre and hub) and the casters
-    lidar.xacro   the lidar puck and its gz gpu_lidar
+    lidar.xacro   a lidar and its gz gpu_lidar: the puck and the two corner lidars
     imu.xacro     the IMU and its gz imu sensor
 
   Arguments:
@@ -62,14 +63,21 @@
 
   <xacro:base/>
   <xacro:shell/>
+  <xacro:groove/>
   <xacro:bumper position="front" reflect="1"/>
   <xacro:bumper position="rear" reflect="-1"/>
   <xacro:tote_tray/>
   <xacro:emergency_stop/>
   <xacro:status_light/>
   <xacro:drive/>
-  <xacro:lidar_2d name="lidar_front" config="${robot.lidar_front}" topic="scan"
+  <!-- The puck on the deck (scan, the localization scan) and the corner lidars on the groove's
+       floor (scan_corner_fl, scan_corner_rr). Each takes its topic from its robot.yaml block. -->
+  <xacro:lidar_2d name="lidar_front" config="${robot.lidar_front}"
                   mount_height="${robot.body.deck_height}"/>
+  <xacro:lidar_2d name="lidar_corner_fl" config="${robot.lidar_corner_fl}"
+                  mount_height="${robot.groove.bottom}"/>
+  <xacro:lidar_2d name="lidar_corner_rr" config="${robot.lidar_corner_rr}"
+                  mount_height="${robot.groove.bottom}"/>
   <xacro:imu/>
   <xacro:robot_ros2_control/>
   <xacro:if value="${hardware == 'gz'}">

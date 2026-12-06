@@ -57,7 +57,7 @@ between edits (only after a new file appears).
 | `warehouse_layout/occupancy.py` | Map files in map_server's format (a YAML file and a PGM image): `OccupancyMap`, `load()` as the map tools read them, `save()` as map_saver_cli writes them, `encode()` in trinary or scale mode, and `load_published()`, which gives the cell values map_server publishes (1-99 included). A malformed file raises `MapError` naming the file and the problem |
 | `warehouse_layout/rasterize.py` | What the lidar sees at its scan plane: `surfaces()` (the faces it can see, as points with directions), `grid()` (the layout's own grid, which the masks share) and `rasterize()` (the map an ideal SLAM run would make); the `rasterize` command |
 | `warehouse_layout/check_map.py` | The `check_map` command: the ICP fit of a map to the faces, the distances, the acceptance criteria and the overlay picture |
-| `warehouse_layout/masks.py` | The keepout and speed masks: their margins (from `zones.margins`, `robot.yaml` and Nav2's velocity smoother), each cell's exact distance to a zone, the three masks and their files |
+| `warehouse_layout/masks.py` | The keepout and speed masks: their margins (from `zones.margins` and `robot.yaml`, whose operating limits Nav2's velocity smoother must repeat), each cell's exact distance to a zone, the three masks and their files |
 | `warehouse_layout/mask_report.py` | The `masks` command: the nine mask rules, the margins, each mask's grid and cell hash, the registry poses against the masks, and the overlay picture |
 | `generated/locations.yaml`, `generated/expected_inventory.yaml` | Generated and committed: do not edit (the world goes to `warehouse_gazebo/worlds/`) |
 
@@ -119,8 +119,9 @@ letters skip I and O, which read like 1 and 0 on a label. 69 bays x 3 levels x 2
 
 ## Fit rules
 
-`rules.py` derives every robot-dependent limit from `robot.yaml` (Rev B: 0.64 x 0.48 m, padding
-0.04 m, so a padded circumscribed radius R = hypot(0.36, 0.28) = 0.456 m; scan plane 0.34 m).
+`rules.py` derives every robot-dependent limit from `robot.yaml` (Rev C: 0.64 x 0.48 m, padding
+0.04 m, so a padded circumscribed radius R = hypot(0.36, 0.28) = 0.456 m; the puck's scan plane
+0.34 m, which the map is made from).
 
 | Rule | Value | Derivation |
 |---|---|---|
@@ -164,10 +165,11 @@ Every colour of the world and the preview is in `style:`, so changing the look i
 ## Generated files
 
 `ros2 run warehouse_layout generate`, run from the workspace root, reads
-`src/warehouse_layout/config/layout.yaml`, the robot's size from
-`src/warehouse_description/config/robot.yaml` and Nav2's top speed and braking from
-`src/warehouse_navigation/config/nav2_params.yaml` (the source tree, not the install; `--src`
-points elsewhere) and writes:
+`src/warehouse_layout/config/layout.yaml` and, from `src/warehouse_description/config/robot.yaml`,
+the robot's size and its operating limits (the source tree, not the install; `--src` points
+elsewhere). It stops with an error while Nav2's velocity smoother in
+`src/warehouse_navigation/config/nav2_params.yaml` does not repeat the top speed and the braking
+(below). Then it writes:
 
 | File | What it holds | Read by |
 |---|---|---|
@@ -430,7 +432,7 @@ margin = (top² - limit²) / (2 x braking) + top x latency + localization
 0.5 m/s zones: (1.0² - 0.5²) / 2.0 + 1.0 x 0.20 + 0.10 = 0.375 + 0.200 + 0.100 = 0.675 m -> 0.70 m
 ```
 
-That is the braking distance from Nav2's top speed (1.0 m/s) at the velocity smoother's 1.0 m/s²,
+That is the braking distance from Nav2's top speed (1.0 m/s) at its braking rate (1.0 m/s²),
 the distance driven while the new limit reaches the base (0.20 s: the local costmap updates at
 10 Hz, then one controller period and one smoother period of 0.05 s each), and the localization
 error, rounded up to a whole cell. Where the grown zones of two limits meet, the lower limit
@@ -445,10 +447,13 @@ wins (none meet in this layout).
 | `keepout_ramp` | 0.30 m | `zones.margins` |
 | `speed_filter_latency` | 0.20 s | `zones.margins` |
 | padded corner radius | 0.456 m | `robot.yaml`, through `robot_config`: the distance from the centre to a corner of the outline grown by Nav2's 0.04 m footprint padding |
-| top speed, braking | 1.0 m/s, 1.0 m/s² | the velocity smoother's `max_velocity[0]` and `-max_decel[0]` in `warehouse_navigation/config/nav2_params.yaml`: every command Nav2 sends passes the smoother |
+| top speed, braking | 1.0 m/s, 1.0 m/s² | `operating_limits.max_velocity` and `-operating_limits.max_deceleration` in `robot.yaml`, through `robot_config`. Nav2 cannot read `robot.yaml`, so its velocity smoother repeats them as `max_velocity[0]` and `max_decel[0]` in `warehouse_navigation/config/nav2_params.yaml`; every command Nav2 sends passes the smoother. `generate` and `masks` stop with an error while the two differ (`masks.check_nav2_limits`) |
 
-Nothing is typed in twice. After a change to one of these, `generate --check` fails if the masks
-change, until they are written again; `masks --report` prints each margin worked out from them.
+Only the top speed and the braking are typed in twice, and the tools check that copy. They are
+the robot's limits, like its size, so `robot.yaml` holds them (plan §4.4) and Nav2 repeats them:
+Nav2 cannot read `robot.yaml`, while the layout tools read it already. After a change to one of
+these inputs, `generate --check` fails if the masks change, until they are written again;
+`masks --report` prints each margin worked out from them.
 
 ### Rasterising and encoding
 
@@ -526,7 +531,7 @@ Margins: how far each mask reaches beyond its zones
   controller  localization 0.10 m
   speed 0.3   braking (1.0² - 0.3²) / (2 x 1.0) 0.455 + latency 1.0 x 0.20 0.200 + localization 0.100 = 0.755 m, rounded up: 0.80 m (mask value 30)
   speed 0.5   braking (1.0² - 0.5²) / (2 x 1.0) 0.375 + latency 1.0 x 0.20 0.200 + localization 0.100 = 0.675 m, rounded up: 0.70 m (mask value 50)
-  (top speed 1.0 m/s and braking 1.0 m/s²: the velocity smoother's max_velocity and max_decel in warehouse_navigation/config/nav2_params.yaml)
+  (top speed 1.0 m/s and braking 1.0 m/s²: robot.yaml's operating_limits, which the velocity smoother in warehouse_navigation/config/nav2_params.yaml repeats)
 
 Masks, on the layout's grid (0.05 m cells, south-west corner (-2.2, -2.7)); generate writes them into src/warehouse_navigation/masks/
   keepout_global  planning keepout mask, scale mode: 53,700 cells at 100, 9,192 cells at 1-99

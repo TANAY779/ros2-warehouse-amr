@@ -1,27 +1,31 @@
 <?xml version="1.0"?>
 <!--
-  2D lidar puck, simulated with a gz gpu_lidar.
+  A 2D lidar, simulated with a gz gpu_lidar: the puck on the deck and the two corner lidars in
+  the groove (robot.urdf.xacro makes one per lidar_<where> block of robot.yaml).
 
   Params:
     name          link and sensor name prefix: <name>_link, <name>_joint, sensor <name>
-    config        the lidar's block from robot.yaml (position, field of view, rate, noise, size)
-    topic         ROS topic name, relative to the robot namespace (scan)
-    mount_height  height above the floor of the surface the puck stands on (the deck)
+    config        the lidar's block from robot.yaml (topic, position, field of view, rate,
+                  noise, size)
+    mount_height  height above the floor of the surface the lidar stands on (the deck for the
+                  puck, the groove's floor for a corner lidar)
 
-  The puck has two parts, each its own link because each has its own colour (materials.xacro):
+  A lidar has two parts, each its own link because each has its own colour (materials.xacro):
     <name>_mount_link  the fixed base, standing on the mount surface
     <name>_link        the spinning head, centred on the scan plane. Its origin is the scan
-                       plane: the frame of every LaserScan and of the gz sensor.
+                       plane, turned by yaw_deg: the frame of every LaserScan and of the gz
+                       sensor. Bearing 0 of the scan is this frame's x axis.
 
-  gz transport topics are global, so the sensor publishes on <gz_topic_prefix>/<topic>
-  (/robot1/scan). A fixed <topic>scan</topic> would merge the scans of every robot
-  (plan R12). The bridge maps /robot1/scan to the ROS topic scan inside /robot1.
-  gpu_lidar renders the scene, so it sees visuals, not collisions: range_min hides the puck's
-  own head, and everything else on the robot stays below the scan plane (deck.xacro).
+  gz transport topics are global, so the sensor publishes on <gz_topic_prefix>/<config.topic>
+  (/robot1/scan, /robot1/scan_corner_fl). A fixed <topic>scan</topic> would merge the scans of
+  every robot (plan R12). The bridge maps /robot1/scan to the ROS topic scan inside /robot1.
+  gpu_lidar renders the scene, so it sees visuals, not collisions: range_min hides the lidar's
+  own head, and the rest of the robot stays out of each scan plane (deck.xacro for the puck,
+  the groove in body.xacro for the corner lidars).
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="lidar_2d" params="name config topic mount_height">
+  <xacro:macro name="lidar_2d" params="name config mount_height">
     <!-- The head is centred on the scan plane and reaches the top of the housing; the base
          fills the rest, down to the mount surface. That needs the scan plane in the upper half
          of the housing. The head's radius is cosmetic. -->
@@ -80,7 +84,7 @@
 
     <gazebo reference="${name}_link">
       <sensor name="${name}" type="gpu_lidar">
-        <topic>${gz_topic_prefix}/${topic}</topic>
+        <topic>${gz_topic_prefix}/${config.topic}</topic>
         <!-- Header frame of the LaserScan. Without it gz uses a scoped name such as
              robot1::base_footprint::lidar_front, which is not a TF frame. -->
         <gz_frame_id>${name}_link</gz_frame_id>
@@ -104,8 +108,8 @@
             </vertical>
           </scan>
           <range>
-            <!-- range_min (10 cm) also hides the puck's own head, which surrounds the scan
-                 plane. -->
+            <!-- range_min also hides the lidar's own head, which surrounds the scan plane
+                 (the puck's 10 cm, a corner lidar's 5 cm). -->
             <min>${config.range_min}</min>
             <max>${config.range_max}</max>
             <resolution>0.01</resolution>

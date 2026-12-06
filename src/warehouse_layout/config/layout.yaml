@@ -140,8 +140,8 @@ zones:
     # distance driven in this time, plus localization, rounded up to a whole cell:
     #   0.3 m/s: (1.0² - 0.3²) / (2 x 1.0) + 1.0 x 0.20 + 0.10 = 0.755 -> 0.80 m
     #   0.5 m/s: (1.0² - 0.5²) / (2 x 1.0) + 1.0 x 0.20 + 0.10 = 0.675 -> 0.70 m
-    # 1.0 m/s and 1.0 m/s² are the velocity smoother's max_velocity and max_decel, read from
-    # warehouse_navigation/config/nav2_params.yaml.
+    # 1.0 m/s and 1.0 m/s² are Nav2's top speed and braking, read from robot.yaml's
+    # operating_limits; Nav2's velocity smoother repeats them (generate stops if it does not).
     speed_filter_latency: 0.20
 
 corridors:                 # clear widths checked by the fit rules: along axis, through the point at

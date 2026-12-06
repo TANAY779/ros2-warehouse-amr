@@ -23,7 +23,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 ## At a glance
 
 - **Current phase (as of 2026-12-06):** Phase 3a (Nav2 navigation) is **done** (tag `phase-3a`),
-  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first three
+  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first four
   stages are done. S6a: `generate` now also writes the three masks of Nav2's costmap filters from
   the layout's zones, and the new `masks` command checks them against nine rules, all of which
   pass (log, 2026-12-06, stage S6a). S6b: Nav2 loads the masks. A keep-out filter in each costmap
@@ -33,9 +33,14 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   area fails without the robot moving toward it (log, 2026-12-06, stage S6b). S6c: a clear of the
   local costmap no longer lets a limit of 30 or 50 m/s reach the controller (the new
   `speed_limit_guard` passes on only the zones' limits), and the trees' clears no longer time out
-  (log, 2026-12-06, stage S6c). Open for the owner: the robot sometimes turns back and forth at a
-  goal it reached slowly. Next is S7, robot revision C: two low corner lidars and test bodies for
-  the safety scenarios. Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
+  (log, 2026-12-06, stage S6c). S7: robot revision C. Two low corner lidars, 0.17 m above the
+  floor in a groove round the body, see what passes under the puck's 0.34 m plane, and both
+  costmaps and the collision monitor read all three scans (AMCL only the puck's). A post 2 cm
+  from the body showed in a corner scan at all 8 bearings, tall and low, no lidar sees the robot
+  itself, and AMCL and goals 1-20 did as before, for 0.28 cores more (log, 2026-12-06, stage S7).
+  Open for the owner: the robot sometimes turns back and forth at a goal it reached slowly. Next
+  is S8a: the safety fields with the three scans, judged by turning in place next to a post.
+  Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
   laptop (`measure_load`, Gazebo without its window, the physics step as a launch argument, and
   odometry checks from a bag); S2a, Nav2 in the robot scope (`navigation:=true`: Nav2 and
   AMCL in one container drive the robot to a goal pose); S2b, RViz's navigation view, the
@@ -123,7 +128,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 | M1 Core AMR (`v1.0.0`) | 1 | Robot description, ros2_control drive, lidar + IMU, EKF, first drive in Gazebo | **done**, merged 2026-11-05 ([report](phase-reports/phase-01-robot-description.md)); tag `phase-1` on 14cb789, the merge of pull request #2; demo GIF pending |
 | | 2 | Warehouse world generated from a layout file, mapping, localization | **done** 2026-11-08 ([report](phase-reports/phase-02-warehouse-world.md)); tag `phase-2` on 7da18a4 |
 | | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **done** (2026-11-13 to 2026-12-06, tag `phase-3a`): stages S0-S5 (with the stall fix between S3b and S4), the acceptance runs (3a-runs, acceptance met), the documents (3a-docs: [report](phase-reports/phase-03a-nav2-navigation.md), ADR-009) and the review, build and demo (3a-close) |
-| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks, S6b, the costmap filters, and S6c, the fixes for the costmap clears, done (2026-12-06); next S7, robot revision C (the corner lidars) and test bodies |
+| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks; S6b, the costmap filters; S6c, the fixes for the costmap clears; and S7, robot revision C (the corner lidars) and test bodies; all done (2026-12-06); next S8a, the safety fields and turning in place |
 | | 4a | Interfaces + behaviour-tree task executor | planned |
 | | 4b | Order manager, order generator, KPIs | planned |
 | | 4c | Operator dashboard v1 (Flask): overview, orders, live map, live updates | planned |
@@ -164,19 +169,21 @@ has a `wh_shell` function for that).
 - **Where it lives:** `LICENSE` (Apache-2.0), `README.md`, `.editorconfig`, `.gitattributes`,
   `.gitignore`, `dependencies.repos`.
 
-### Robot description (`warehouse_description`, revision B)
+### Robot description (`warehouse_description`, revision C)
 
 - **What it is:** our own tote-carrying AMR ([plan §2.6](PROJECT_PLAN.md#26-robot-design-d1),
   [ADR-005](decisions/ADR-005-custom-tote-amr.md)), described once in `config/robot.yaml` and
-  turned into URDF by xacro. Revision B: the drivable base (rev A) plus the first sensors.
+  turned into URDF by xacro. Revision C (since 2026-12-06, stage S7): the drivable base (rev A),
+  the first sensors (rev B) and two low corner lidars (rev C).
 - **What it does:** builds the robot for Gazebo (`hardware:=gz`) or for mock hardware without
   a simulator (`hardware:=mock`; `real` is reserved and refused): a 0.64 x 0.48 m, 35 kg
   differential-drive base with sphere wheel collisions and frictionless casters, a 360° lidar
-  puck on the deck (`gpu_lidar`, scan plane 0.34 m, 10 Hz) and an IMU (100 Hz) read through
-  ros2_control. The body is safety yellow and charcoal, built from parts that are easy to tell
+  puck on the deck (`gpu_lidar`, scan plane 0.34 m, 10 Hz), two corner lidars in a groove round
+  the body (front-left facing +45° and rear-right facing -135°, 264° each, scan plane 0.17 m,
+  10 Hz) and an IMU (100 Hz) read through ros2_control. The body is safety yellow and charcoal, built from parts that are easy to tell
   apart: charcoal skirt and deck top, yellow panels, black bumpers, a grey tote tray, a red
   emergency-stop button and a green status light (its colour is one property, which Phase 9
-  makes per robot).
+  makes per robot); the groove is dark grey.
   Each coloured part is its own link, so RViz shows its colour too.
   `config/controllers.yaml` sets up `joint_state_broadcaster`, `diff_drive_controller` (hard
   limits in both directions of travel, unprefixed frames, no odometry transform) and
@@ -190,7 +197,12 @@ has a `wh_shell` function for that).
   safety_fields` prints, for each of the six bands, what its polygon must cover next to the
   polygon in `nav2_params.yaml` and the spare on each side. It is a table without a verdict:
   every spare is at least 0 (the smallest, 0.1 mm, at the rear of `aisle`), and every command
-  Nav2, the base or the teleop window can send falls in a band.
+  Nav2, the base or the teleop window can send falls in a band. Since stage S7 (2026-12-06)
+  `robot.yaml` also holds the groove and Nav2's operating limits (`operating_limits`: 1.0 m/s,
+  1.0 rad/s, braking 1.0 m/s²), the one source of the top speed and braking that the speed
+  zones' masks are sized from, and `robot_config` reads every `lidar_*` block into one list
+  (`lidars`) and checks the new keys. No lidar sees the robot itself: 0 points within the
+  outline + 0.01 m, standing 10 s and while driving 28 m.
 - **How to use it:** the launch files load it. To look at the URDF yourself:
 
   ```bash
@@ -218,7 +230,8 @@ has a `wh_shell` function for that).
   10 ms period of the controller manager and the IMU. The world files keep 1 ms: stage S4
   (2026-11-28) found the EKF's odometry failing at 2 and 5 ms (log, 2026-11-28).
   `spawn_robot.launch.py` spawns a robot from its
-  `robot_description` and bridges its `scan` (sensor-data QoS) and `ground_truth/odom` (for
+  `robot_description` and bridges its three scans, `scan`, `scan_corner_fl` and
+  `scan_corner_rr` (sensor-data QoS; the corner ones since S7), and `ground_truth/odom` (for
   the test tools and evaluation only). Two worlds: `empty` and `warehouse`, which
   `warehouse_layout` generates (next entry).
 - **How to use it:** normally through `warehouse_bringup`'s `sim.launch.py`. On its own:
@@ -326,8 +339,10 @@ has a `wh_shell` function for that).
   speed, files, goal poses, connectivity); `--report` adds the margins with their derivation,
   each mask's grid and the SHA-256 of its cells (which the by-hand check H9 compares with the
   published masks), and the 46 registry poses against the masks; `--overlay` draws the masks
-  over the SLAM map. Inputs: `zones.margins` in `layout.yaml`, `robot.yaml`, and the velocity
-  smoother in `warehouse_navigation/config/nav2_params.yaml`. Since S6b Nav2's costmap filters
+  over the SLAM map. Inputs: `zones.margins` in `layout.yaml`, and `robot.yaml` with Nav2's top
+  speed and braking (`operating_limits`, since S7; `generate` and `masks` stop while the velocity
+  smoother in `warehouse_navigation/config/nav2_params.yaml` repeats other values). Since S6b
+  Nav2's costmap filters
   load them ([below](#keep-out-and-speed-zones-in-nav2-warehouse_navigation-since-2026-12-06)).
 - **How to use it:**
 
@@ -408,7 +423,8 @@ has a `wh_shell` function for that).
   S3a added a command line for named locations ([below](#navigation-command-line-warehouse_ops-since-2026-11-16)),
   S5 twist_mux in front of the collision monitor ([below](#command-arbitration-twist_mux-and-the-manual-mode-since-2026-11-29)),
   S6b the keep-out and speed zones ([below](#keep-out-and-speed-zones-in-nav2-warehouse_navigation-since-2026-12-06)),
-  and S7 adds the corner lidars.
+  and S7 the corner lidars, whose scans both costmaps' voxel layers and the collision monitor read
+  next to the puck's (AMCL reads only the puck's).
 - **What it does:** `navigation:=true` starts one process per robot, `/robot1/nav2_container`
   (a `component_container_isolated`), and loads into it AMCL and its lifecycle manager (from
   `localization.launch.py`, whose new `container` argument makes them components) and the ten
@@ -768,7 +784,11 @@ has a `wh_shell` function for that).
   `--allowed-failures N` passes the goals check with all but N goals, for the repeat rule. `safety_scenarios` (since 2026-11-29, stage S5) drives the robot into
   safety situations and judges each case from a bag of its own; its first case, `mux_override`,
   overrides a goal with 2 s of teleop zero commands and checks the stop, the hand-back to Nav2
-  and the goal. Measured: the survey route at 0.4 m/s took
+  and the goal. Since S7 (2026-12-06) its case `coverage` puts a 0.07 m post 2 cm from the
+  outline at 8 bearings round the standing robot, 1.0 m and 0.20 m tall, through `gz_world.py`
+  (Gazebo's create, set_pose and remove services, called with the gz-transport bindings), and
+  counts the post's points in each lidar's scans; `coverage --empty` counts the robot's own.
+  Measured: the survey route at 0.4 m/s took
   9 min 40 s of sim time, commands at 20.00 Hz; `evaluate_localization` on the acceptance bag
   passes 4 of 4 checks, and with `--odometry` 8 of 8 (wheels at most 0.005 %, EKF at most
   0.26 %); `map_timelapse` made the Phase 2 GIF (60 frames, 0.18 MB) in about 3 s, and with
@@ -778,7 +798,8 @@ has a `wh_shell` function for that).
   goals within 0.095 m, held command age at most 0.082 s, RTF 1.000, while the monitor held the
   robot for 62 s of 283 s; Phase 3a's acceptance runs (all 50 goals, three runs) passed 6 of 6
   checks each, every goal reached, no hold over 0.6 s; S6b's run of goals 1-20 with the zones
-  passed 9 of 9.
+  passed 9 of 9; S7's `coverage` passed 17 of 17 (at every placement at least 14 points of the
+  post in each scan of one lidar) and `coverage --empty` 4 of 4.
 - **How to use it:** with `ros2 launch warehouse_bringup sim.launch.py world:=warehouse` running:
 
   ```bash
@@ -793,6 +814,7 @@ has a `wh_shell` function for that).
   ros2 run warehouse_system_tests evaluate_navigation bags/nav_try --plot /tmp/nav.png
   ros2 run warehouse_system_tests map_timelapse --nav bags/nav_try /tmp/nav.gif   # the run as a GIF
   ros2 run warehouse_system_tests safety_scenarios mux_override             # a teleop override
+  ros2 run warehouse_system_tests safety_scenarios coverage   # a post round the robot (x:=16 y:=6)
   ```
 
   The package README says how to record the bags, and how to read the benchmark's output.
@@ -956,6 +978,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-12-06 | Stage S6a, the keep-out and speed masks (plan §3.3). `masks.py` builds three masks on the layout's own grid (`rasterize.grid()`: 636 x 428 cells of 0.05 m, south-west corner (-2.2, -2.7)): the planning mask, 100 within the 0.65 m core of each keep-out zone and 99 down to 1 over a 0.30 m ramp; the controller mask, 100 within 0.10 m; the speed mask, the limit x 100 within each speed zone's braking margin, the lower where two meet. `layout.yaml` gains `zones.margins` (localization 0.10 m, raster cell 0.05 m, ramp 0.30 m, filter latency 0.20 s); the core comes from `robot.yaml` (padded corner radius 0.456 m), and Nav2's top speed and braking from the velocity smoother's `max_velocity` and `max_decel` in `nav2_params.yaml`, read rather than copied (robot.yaml's `operating_limits` come in S7). A cell belongs to a grown zone if any part of it does, measured exactly from the cell's square to the polygon and rounded to a micrometre, instead of the plan's distance transform from cell centres. `generate` writes the six files into `warehouse_navigation/masks/` (its `Output` now holds bytes) and `--check` covers them; CMake installs the folder. Scale mode for the planning and speed masks (`occupied_thresh` 1.0, `free_thresh` 0.0: the value v is the grey 2.55 x (100 - v), rounded), trinary for the controller mask. The `masks` command checks nine rules (zones, core, ramp, controller, nesting, speed, files, goal poses, connectivity) and prints the margins, each mask's grid and cell hash, the 46 registry poses and an overlay | The planner checks only the robot's centre and the controller the padded outline, so the planning mask is grown by the turning radius and the controller mask only by the localization error, and the two must nest. Exact cell distances make the masks the same on every computer and the margins exact where a centre-based transform can be off by half a cell diagonal; reading Nav2's limits keeps one source for them. Measured: margins core 0.627 -> 0.65 m, speed 0.755 -> 0.80 m (0.3 m/s) and 0.675 -> 0.70 m (0.5 m/s); 53,700 core and 9,192 ramp cells (along a straight edge 83, 66, 50, 34, 17, 1), 36,384 controller cells, 23,802 cells at 30 and 55,040 at 50, none unknown; nesting gap 0.500 m against the 0.456 m corner radius; the staging poses 0.320 m outside the core with their goal circles 0.264 m clear of the controller mask (the plan expected 0.19-0.26 m); one free region of 149,108 cells (372.8 m²) holding all 43 goal poses. All nine rules pass. Two `generate` runs, and a write from an empty folder, gave the same bytes; the world, the registry and the inventory are unchanged. A separate decoder that follows `map_io.cpp` (float32, `std::round`) reads the files back to the report's three cell hashes and grids, and maps the 256 grey levels onto every value 0-100. The pose table agrees with the plan's `keepout_check.py` on every pose's nearest zone, distance and centre-to-core; for 25 poses whose nearest zone point is a corner the circle-to-controller value is 0.001-0.009 m smaller, because the rasterised mask reaches up to 0.158 m past a corner where the script assumes 0.15 m. The goal set's header still lists the old `layout.yaml` hash; a copy written now differs only in that line | done | [warehouse_layout](../src/warehouse_layout/README.md#the-keepout-and-speed-masks), [masks/README.md](../src/warehouse_navigation/masks/README.md) |
 | 2026-12-06 | Stage S6b, the costmap filters (plan §3.3). `costmap_filters.launch.py`, started by `sim.launch.py` with `navigation:=true`, runs `/filter_container` (a `component_container_isolated`) in the system scope: a mask server (`nav2_map_server::MapServer`) and a filter info server (`CostmapFilterInfoServer`) per mask, and `lifecycle_manager_filters`. Its `masks` argument names the folder, and the launch stops naming any missing file. Every topic is absolute and latched. The global costmap runs a KeepoutFilter on the planning mask (`override_lethal_cost` false); the local costmap runs one on the controller mask (true, plan P3-D32) and a SpeedFilter (type 2, absolute: limit = value x 0.01 m/s) that publishes on `<robot_namespace>/speed_limit`. `nav.rviz` shows the planning keep-out mask and the speed mask, with the controller mask switched off. `zones.py` takes the core from `masks.margins()` instead of a copied constant; `goal_set` keeps its own 0.65 m and 0.30 m, so the frozen goal set is unchanged. `nav_benchmark` records each costmap's `filters`; `evaluate_navigation` judges the three zone checks when they are not empty, and gains `--allowed-failures N`. The README's H1 now lists 20 lifecycle nodes. The new H9 checks the info messages, the masks' cell hashes against `masks --report`, the filters' parameters, and the one publisher and one subscriber of `/robot1/speed_limit` | One process and one DDS participant for the six servers (ROS 2 skill, `lifecycle-components.md` §5-6). A lifecycle manager of their own, so a filter server never resets the map server. Absolute names, because the filter subscribes to the mask topic exactly as the info names it. The speed filter only in the local costmap, which updates at 10 Hz. Measured headless under the performance profile: H1 printed its 20 lines `active [3]` at the first try, 17 s after the launch, and H9 the stated values, the three hashes equal. `navigate --pose 25.0 10.25 0`: SUCCEEDED in 48.6 s, 28.4 m, no recovery. `speed_limit` read 0.3 (0.29999999329447746) at the packing area and the staff crossing, 0.5 three times at aisle ends, and 0.0 after each; the path bent round the forklift area, the outline 0.72 m from it. `nav_benchmark --goals 20`: 20 of 20 goals and 9 of 9 checks with `--allowed-failures 1`. There was no keepout entry (the outline at least 0.87 m from a zone, the centre at least 0.51 m outside every core, at goal 12); in the 6 speed zones entered, commands and speeds reached the cap and never passed it; and there was no `Pose is in keepout zone`. Held command age p99.9 0.081 s, max 0.082 s; RTF 0.996 (0.966 over the worst 10 s). The goals took 616.3 s against 447.6 s in S5, over the same 316.2 m (172.5 s under 0.3 m/s, 100.1 s under 0.5 m/s); `filter_container` used 0.42 cores, the run 3.98. `navigate --pose 25.0 6.5 0`, inside the forklift area: FAILED, 208 NO_VALID_PATH, exit code 1, after 23.9 s (six recovery rounds, 16 recoveries). The robot only turned in place, its outline at least 0.80 m from the area. No tuning: `keepout_ramp` and the core are unchanged. Open for the owner: (1) goals 2 and 7 turned back and forth at the edge of the goal tolerance until the progress checker failed (3 recoveries each), because the Rotation Shim checks the position again at each 1 Hz replan; (2) a local clear resets the SpeedFilter to base 0 and multiplier 1 but keeps the old mask, so `speed_limit` once read 30.0 for 0.1 s; (3) 5 of 7 local clears outlasted the tree's 20 ms `default_server_timeout`, against none of 80 before S6b | done | [warehouse_navigation](../src/warehouse_navigation/README.md#keep-out-and-speed-zones), [warehouse_system_tests](../src/warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b) |
 | 2026-12-06 | Stage S6c, the fixes for the costmap clears. (1) `speed_limit_guard`, a Python node of `warehouse_navigation` that `navigation.launch.py` starts next to `nav2_container`: the local costmap's SpeedFilter now publishes on `<robot_namespace>/speed_limit_raw`, and the guard passes each limit on to `speed_limit`, the controller's topic, if it is a zone's limit (value x multiplier + base for each value in the mask, read from the same latched info and mask: 0.3 and 0.5 m/s) or 0.0; anything else goes on as the lowest zone limit, 0.3 m/s, with a warning. It runs on the wall clock, and the launch ends if it stops (`on_exit=Shutdown`). (2) `server_timeout="100"` on the eight `ClearEntireCostmap` nodes of the two trees; `default_server_timeout` stays 20 ms. No mask, no tuned value and no safety limit changed. The README's H9 now checks `speed_limit_raw`, `speed_limit` and the guard's clock | The cause, from Nav2 1.3.13's source: a clear resets the SpeedFilter, which keeps its mask but goes back to base 0, multiplier 1 and the percentage flag off (`speed_filter.cpp` 90-93 and 262-272), so until its info arrives again it publishes the mask value as m/s (line 220), and RPP takes any limit (`regulated_pure_pursuit_controller.cpp` 492-510). A percentage filter would not help (the flag is reset too), nor any mask encoding (the reset value is the mask value, at least 1 m/s), nor a tree change (anything can call the service); Nav2 is not patched. Measured by driving three goals through the zones while clearing the local costmap whenever the robot moved faster than 0.1 m/s on a speed-mask cell. Before: 22 of 88 clears published 30.0 (8) or 50.0 (14) for 0.086-0.101 s; RPP asked for up to 50 m/s and, held back by the velocity smoother's 0.5 m/s², the robot was commanded 0.350 m/s in the packing area (cap 0.3) and 0.575 m/s at aisle 2's south end (cap 0.5); 26 commands and 67 ground-truth samples over a cap. After: over 65 clears `speed_limit_raw` carried 26 reset values and `speed_limit` only 0.0, 0.3 and 0.5; in the zones the maxima were the caps, none over; the guard adds at most 1 ms. A local clear took 13.2-28.3 ms (medians 17.4 and 18.5 ms, 153 calls; the global 6.0-24.6 ms), about 13 ms of it the filters' reset. A service node of the tree looks for its answer for 5 ms in each 10 ms tick and fails at the tick when its timeout has passed (`bt_service_node.hpp` 62-69, 193-218), so with 20 ms it saw only answers within about 15 ms: 77 of the 88 local clears took longer, and in S6b 5 of 7 timed out. 100 ms is over three times the slowest. The forklift goal again: none of its 11 clears timed out, the six rounds ran clear, turn, wait, clear, turn, wait, and it FAILED with 208 after 23.2 s, the robot only turning. On a fresh launch: `navigate --pose 25.0 10.25 0` SUCCEEDED in 49.3 s, `speed_limit` 0.3, 0.0, 0.5, 0.0, 0.3, 0.0 (packing area, aisle 3's south end, staff crossing). `nav_benchmark --goals 20`: 20 of 20 and 9 of 9 checks with `--allowed-failures 1`; no keepout entry (the outline at least 0.79 m from a zone), no speed over a cap in the 6 zones entered, no `Pose is in keepout zone`; held command age p99.9 and max 0.082 s; RTF 0.999 (0.984 over the worst 10 s), 3.94 cores; no recovery. Stopping the guard alone ended the launch within 2.1 s. Open for the owner: the back-and-forth at goals 2 and 7 (2 of 4 runs with the zones had it: S6b's first run at goals 2 and 7, S6c's check run at goal 7 with one recovery), but goal 7 still crawls in at 0.07-0.08 m/s under the staff crossing's limit and stops 0.12 m from the goal by ground truth; the options (the shim's `rotate_to_heading_once`, a larger goal tolerance, a faster approach, no replans near the goal, or leave it) are in the `warehouse_system_tests` README | done | [warehouse_navigation](../src/warehouse_navigation/README.md#what-a-clear-does-to-the-speed-limit), [warehouse_system_tests](../src/warehouse_system_tests/README.md#measured-after-the-clear-fixes-stage-s6c) |
+| 2026-12-06 | Stage S7, robot revision C and test bodies (plan §3.5, Q1 (C), P3-D18). `robot.yaml` (revision C): a groove round the body from 0.14 to 0.20 m, set back 0.03 m; two corner lidars, `lidar_corner_fl` at (0.29, 0.21) facing +45° and `lidar_corner_rr` at (-0.29, -0.21) facing -135°, each 264° in 529 rays, 10 Hz, 0.05-10 m, σ 0.01 m, scan plane 0.17 m; and `operating_limits`, Nav2's speeds and braking (1.0 m/s, 1.0 rad/s, 0.5 m/s², -1.0 m/s², 2.5 rad/s²). `robot_config` reads every `lidar_*` block into one list (`robot.lidars`, the puck also as `robot.puck`) and stops on a missing puck, two lidars on one topic, a lidar below the deck whose plane is not in the groove, or an operating limit beyond the hard limit. The xacro builds the groove (`groove_link`) and calls `lidar_2d` three times. The bridge carries `scan_corner_fl` and `scan_corner_rr` (sensor-data QoS). Both costmaps' voxel layers and the collision monitor read the three scans (`puck corner_fl corner_rr`); AMCL stays on `scan`. `robot.rviz` and `nav.rviz` show all three. `masks.margins()` takes Nav2's top speed and braking from `operating_limits`, and `generate` and `masks` stop while the velocity smoother's `max_velocity[0]` or `max_decel[0]` differ (`check_nav2_limits`). `gz_world.py` creates, moves and removes test bodies through Gazebo's own services. `safety_scenarios coverage` stands a 0.07 m post 0.02 m from the outline at 8 bearings, 1.0 m and 0.20 m tall, and `coverage --empty` looks for the robot's own points. No tote, no self-filter and no new package (Q1 (C)) | The puck at 0.34 m misses whatever is lower; two diagonal lidars at 0.17 m see all round from there up, as industrial AMRs cover their corners with diagonal safety scanners (plan Q1). 0.17 m clears the wheels' visual tops (0.15 m) and arches (0.165 m) and stays under a 0.20 m test body; the groove keeps the body out of the plane, because `gpu_lidar` renders visuals and would see it. A voxel layer keeps a low mark that the puck's higher rays pass over. One source for the speeds and braking: `robot.yaml`, which holds the robot's numbers (plan §4.4). Nav2 cannot read it, so its smoother repeats them by hand, and the masks, sized from them, are not built while the two differ. `safety_fields` still reads the smoother: it asks which commands can reach the monitor. Measured headless at 1 ms under the performance profile: `scan_corner_fl` 9.998 Hz, `scan_corner_rr` 9.990 Hz, `scan` 9.983 Hz (100-scan windows, all 64 of them within 9.976-10.047 Hz); `coverage --empty` 4 of 4, 0 points within the outline + 0.01 m in 131 scans of each lidar; `coverage` 17 of 17: every placement showed in a corner scan with 14-97 points in the 0.48 m circle, the low post never in the puck's, and the model list was the world's 33 again; the See it (180°, low): 36 points in each of 41 rear-right scans, none in the others. H4: each corner scan has `gz_bridge` as its publisher and the two costmaps and the monitor as subscribers, best effort. H7: both voxel layers and the monitor list the three sources. The masks are byte-identical: `masks --report` 9 of 9, cell hashes keepout_global 810b95aa…, keepout_local d55f7111…, speed 480cfe1a…; `generate --check` all 9 files current. `navigate --pose 25.0 10.25 0`: SUCCEEDED in 48.5 s, 28.4 m, 606 scans of each lidar without a self-hit, no monitor stop. Goals 1-20, three runs: 20 of 20 and 9 of 9 each (600.6, 602.8 and 613.3 s), held command age p99.9 0.082 s; 5, 4 and 4 monitor stops, all where S6b and S6c stopped, none for an invalid source; in the run that recorded the scans, 6,498 scans per lidar without a self-hit, and at each stop the puck saw the nearest object as close as the front-left lidar. AMCL, three survey drives: largest errors 0.074, 0.069 and 0.075 m, pooled p95 0.050 m (S4 0.053 m; limit 0.063 m). Load in goals 1-20: 4.15 cores in both runs against 3.76-3.98 (mean 3.87) in S6b and S6c, 0.28 more (Gazebo 0.16, `nav2_container` 0.07, bridges 0.02): under P3-D18's 0.3, but close; RTF 1.000. Open for the owner: goal 2 turned back and forth again in the third run (3 of 7 runs with the zones) | done | [warehouse_description](../src/warehouse_description/README.md#design-notes), [warehouse_navigation](../src/warehouse_navigation/README.md#three-scans-revision-c), [warehouse_system_tests](../src/warehouse_system_tests/README.md#measured-with-the-corner-lidars-stage-s7) |
 
 ## Planned features
 

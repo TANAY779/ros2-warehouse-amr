@@ -244,8 +244,9 @@ the robot: give it a goal pose on the map, and it plans a path, follows it and s
 S2a of Phase 3 built this, and S2b added RViz's navigation view and the checks by hand
 ([below](#checking-nav2-by-hand)). S3a added a command line for named locations, S5
 twist_mux, through which teleop overrides Nav2 in front of the collision monitor, and S6b the
-keep-out and speed zones ([below](#keep-out-and-speed-zones)). S7 adds the low corner lidars. Why it is built this way is
-recorded in [ADR-009](../../docs/decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md);
+keep-out and speed zones ([below](#keep-out-and-speed-zones)). S7 added revision C's two low
+corner lidars as sources of the costmaps and the collision monitor
+([below](#three-scans-revision-c)). Why it is built this way is recorded in [ADR-009](../../docs/decisions/ADR-009-bring-up-nav2-per-robot-and-judge-it-by-measured-runs.md);
 the [Phase 3a report](../../docs/phase-reports/phase-03a-nav2-navigation.md) explains the concepts
 and has exercises.
 
@@ -364,6 +365,64 @@ costmaps, turn 90° in place, wait 5 s. After 6 failed rounds the goal fails. Th
 not the navigator's 20 ms, because since the zones a clear takes up to 28 ms
 ([below](#what-a-clear-does-to-the-speed-limit)).
 
+### Three scans (revision C)
+
+Since stage S7 the robot carries three lidars (`warehouse_description`): the puck's `scan` at
+0.34 m, all round, and the corner lidars' `scan_corner_fl` and `scan_corner_rr` at 0.17 m, 264°
+each, which together see all round the body. A box 0.20 m tall shows only in the corner scans.
+
+| Reader | `scan` | `scan_corner_fl`, `scan_corner_rr` | Why |
+|---|---|---|---|
+| AMCL | yes | no | It compares the scan with the map, which slam_toolbox made from the puck's plane (Phase 2): the map holds what crosses 0.34 m, and a scan at another height may show what it does not hold. Plan Phase 3: AMCL stays on `scan` |
+| Both costmaps' voxel layers | yes | yes | Obstacles at both heights, marked and cleared |
+| Collision monitor | yes | yes | Each field counts the points of all three together (`polygon.cpp` 237-253) |
+
+**Why a voxel layer: 2D against 3D clearing.** A costmap clears the cells a ray passes through,
+from the lidar to the point it hit, and marks the cell of the point. In a 2D obstacle layer a
+cell is free or not. Then the puck's ray, which passes over a 0.20 m box to the wall behind it,
+clears the box's cell, and the mark comes back only while a corner lidar sees the box in its
+newest scan: once the box is out of their view or past their 2.5 m (local) and 4.0 m (global)
+marking range, the puck forgets it the next time it looks across. Both costmaps use a voxel
+layer instead: each cell holds a column of 16 voxels of 5 cm, and a ray clears only the voxels
+on its 3D line from the lidar to its point (`VoxelLayer::raytraceFreespace`,
+`voxel_layer.cpp`). The corner lidars mark voxel 3 (0.15-0.20 m), the puck clears voxel 6
+(0.30-0.35 m), so the low mark stays until a ray at 0.17 m passes through it.
+
+**One stale scan stops the robot.** The monitor checks each source's age before it counts
+points: one scan older than its `source_timeout` (0.5 s for each of the three) makes the monitor
+stop the robot with the state `invalid source`, whatever the other two show
+(`collision_monitor_node.cpp`). A lidar that stops publishing therefore stops the robot, as it
+should. In stage S7's four navigation runs (the See-it drive and three runs of goals 1-20) it
+happened 0 times, and the monitor stopped the robot for an obstacle only where it had stopped
+before the corner lidars
+([warehouse_system_tests README](../warehouse_system_tests/README.md#measured-with-the-corner-lidars-stage-s7)).
+
+**AMCL did as before.** AMCL still reads only `scan`, but Gazebo now renders two more lidars on
+the same laptop. So stage S7 drove Phase 2's acceptance route three times, as stage S4 did at
+1 ms ([warehouse_gazebo README](../warehouse_gazebo/README.md#stage-s4-1-2-and-5-ms-compared)),
+with `localization:=amcl`, recorded and judged by `evaluate_localization --odometry`:
+
+```bash
+ros2 run warehouse_system_tests drive_route --route survey --speed 0.5 --settle 30 \
+  --initial-pose-offset 0.3 -0.3 8
+```
+
+The three drives were judged by the repeat rule
+([warehouse_system_tests README](../warehouse_system_tests/README.md#goal_set)).
+
+| AMCL on the survey route, three drives | S4, 1 ms (2026-11-28) | S7 (2026-12-06) |
+|---|---|---|
+| Converged after, the worst drive | 1.58 m | 1.22 m |
+| Largest error after convergence, per drive | 0.073, 0.083, 0.066 m | 0.074, 0.069, 0.075 m |
+| 95th percentile of the three drives' errors, pooled | 0.053 m | 0.050 m (2328 poses) |
+| Cores on the drives (mean): Gazebo / run | 0.84 / 1.90 | 0.96 / 2.12 |
+
+Each drive converged within 2 m, stayed under 0.10 m and passed 8 of 8 checks. The pooled 95th
+percentile is below S4's plus 0.01 m (0.063 m), so the rule passes. The largest errors lay
+0.007 m apart, within the rule's 0.03 m, so no more drives were needed. Gazebo used 0.12 cores
+more, for the two lidars it renders. The run used 0.22 more, 0.05 of it `twist_mux`, which S4's
+drives did not have yet. The RTF was 1.000 (0.999 over the worst 10 s).
+
 ### The safety fields
 
 The collision monitor has a stop field for each band of commanded speed (`velocity_fields` in
@@ -375,8 +434,10 @@ plus 5 cm (plan §3.4; the file's comments give each band's numbers). The rectan
 reach further than the sweep itself: the `slow` field's front corners lie 0.69 m from the
 centre, while its swept outline with the 5 cm reaches 0.55 m at most, in any direction. The
 monitor uses the first band that contains the command, so `rotate` comes first and
-`catch_all` last. Until stage S7 adds the corner lidars, the puck's `scan` is its only source, and
-a scan older than 0.5 s stops the robot. The active field is published on `/robot1/velocity_fields`.
+`catch_all` last. Since stage S7 it reads three scans, the puck's and the two corner lidars'
+([below](#three-scans-revision-c)): a field counts their points together against `min_points`,
+and any one of them older than 0.5 s stops the robot. The active field is published on
+`/robot1/velocity_fields`.
 
 The monitor picks the field from the command it receives, not from how fast the robot moves.
 Before the stall fix (2026-11-17), the `fast` field, which reaches 1.0 m ahead and 0.55 m to
@@ -700,7 +761,7 @@ commands. Run them after changing `config/nav2_params.yaml`, `launch/navigation.
 `config/costmap_filters.yaml` or `launch/costmap_filters.launch.py`, `warehouse_bringup`'s
 `config/twist_mux.yaml` or `robot.launch.py`, the outline in `warehouse_description`'s
 `robot.yaml`, or the zones (`generate`); each stage of Phase 3 names the checks it runs. Later
-stages extend the list: H10, the safety fields the collision monitor runs (S8a). S7 adds the
+stages extend the list: H10, the safety fields the collision monitor runs (S8a). S7 added the
 corner lidars to H4 and H7.
 
 How to run them:
@@ -711,7 +772,7 @@ How to run them:
    `ROS_DOMAIN_ID`) and wait until H1 shows every node `active [3]`.
 3. Leave the robot standing while the checks run: no goal, no teleop. Each `ros2` command joins
    DDS as a new participant, and a joining participant can pause the wheel odometry for a moment
-   (Phase 2 report, problem 6). H1-H9 are about 100 commands.
+   (Phase 2 report, problem 6). H1-H9 are about 125 commands.
 4. Run no recorder, no RViz and no teleop window during the checks: they add subscribers and
    publishers, which H3, H4, H8 and H9 count.
 5. Define these two first, in the same terminal:
@@ -832,6 +893,8 @@ expects unstamped commands; diff_drive_controller takes only stamped ones, and t
 
 ```bash
 ros2 topic info -v /robot1/scan
+ros2 topic info -v /robot1/scan_corner_fl
+ros2 topic info -v /robot1/scan_corner_rr
 ros2 topic info -v /map
 ros2 topic list | grep -xE '/(scan|odom|speed_limit|robot1/map|local_costmap/published_footprint)'
 ```
@@ -840,11 +903,20 @@ ros2 topic list | grep -xE '/(scan|odom|speed_limit|robot1/map|local_costmap/pub
   `collision_monitor` (`Node namespace: /robot1`), `local_costmap`
   (`/robot1/local_costmap`) and `global_costmap` (`/robot1/global_costmap`), all
   `BEST_EFFORT` like the bridge.
+- `/robot1/scan_corner_fl` and `/robot1/scan_corner_rr` each have the publisher `gz_bridge` and
+  three subscribers: `collision_monitor`, `local_costmap` and `global_costmap`, all
+  `BEST_EFFORT`. `amcl` is not among them: it localizes on the puck's scan only.
 - `/map` has one publisher, `map_server` (namespace `/`), and two subscribers: `amcl` and
   `global_costmap`.
 - The `grep` prints nothing: none of `/scan`, `/odom`, `/speed_limit`, `/robot1/map` and
   `/local_costmap/published_footprint` exists. These are the absolute names of Nav2's sample
   parameter file; any of them means a topic left the robot's namespace.
+
+`Unknown topic '/robot1/scan'` while `ros2 topic hz` shows the scan at 10 Hz means the command
+asked before DDS discovery had found the bridge. Each `ros2` command looks at the graph through
+the ROS daemon, which H1 starts; without a running daemon it joins DDS itself and looks only
+briefly. In stage S7, with H4 run before any other command, the first three printed that line
+and the fourth, after the daemon had started, did not.
 
 **H5. Limits, rates and the route server.**
 
@@ -885,12 +957,20 @@ The paths end in `share/warehouse_navigation/behavior_trees/navigate_to_pose.xml
 **H7. Costmap and collision monitor sources.**
 
 ```bash
-for c in local global; do P /robot1/${c}_costmap/${c}_costmap voxel_layer.observation_sources voxel_layer.puck.topic voxel_layer.puck.max_obstacle_height voxel_layer.puck.marking voxel_layer.puck.clearing; done
-P /robot1/collision_monitor observation_sources puck.topic puck.type
+for c in local global; do P /robot1/${c}_costmap/${c}_costmap voxel_layer.observation_sources; for s in puck corner_fl corner_rr; do P /robot1/${c}_costmap/${c}_costmap voxel_layer.$s.topic voxel_layer.$s.max_obstacle_height voxel_layer.$s.marking voxel_layer.$s.clearing; done; done
+P /robot1/collision_monitor observation_sources
+for s in puck corner_fl corner_rr; do P /robot1/collision_monitor $s.topic $s.type $s.source_timeout; done
 ```
 
-- each costmap: `puck`, `/robot1/scan`, `0.8`, `True`, `True`
-- collision monitor: `['puck']`, `scan`, `scan`
+- each costmap: `puck corner_fl corner_rr`, then for each source its topic and `0.8`, `True`,
+  `True`. The topics: `/robot1/scan`, `/robot1/scan_corner_fl`, `/robot1/scan_corner_rr`
+- collision monitor: `['puck', 'corner_fl', 'corner_rr']`, then `scan`, `scan`, `0.5`;
+  `scan_corner_fl`, `scan`, `0.5`; `scan_corner_rr`, `scan`, `0.5`
+
+A source left out of `observation_sources` is not read, even with its own block in the file: the
+nodes set up only the sources the list names (`configureSources()` in
+`collision_monitor_node.cpp`, the same list in `obstacle_layer.cpp`), and ROS ignores the
+parameters of the other block without a warning. H4 then shows one subscriber fewer.
 
 `0.0` and a `False` for `clearing` are the obstacle layer's defaults (`obstacle_layer.cpp`):
 that costmap's layer section did not reach it, and with a top of 0.0 m it marks nothing. A

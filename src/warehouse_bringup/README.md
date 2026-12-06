@@ -11,7 +11,7 @@ driving the robot by keyboard ([Driving with teleop](#driving-with-teleop)).
 | `launch/sim.launch.py` | Everything for one simulated robot: Gazebo (world scope, `hardware:=gz` only; `gz_gui` and `physics_step` go to `warehouse_gazebo`'s `gazebo.launch.py`), the robot (`robot.launch.py`) at its spawn pose ([Where the robot spawns](#where-the-robot-spawns)), the map server (system scope, `localization:=amcl` only, which `navigation:=true` implies), the servers of the keep-out and speed zones (system scope, `navigation:=true` only: `warehouse_navigation`'s `costmap_filters.launch.py`) and RViz. Sets `use_sim_time` for every node with `SetParameter`. RViz runs in the robot's absolute namespace with the same `/tf` remaps as the robot, and `/goal_pose` and `/clicked_point` remapped into the namespace too; it opens `robot.rviz`, `map.rviz` or `nav.rviz` |
 | `launch/robot.launch.py` | The robot scope (plan §2.3), inside `PushROSNamespace(/<namespace>)` with `/tf` and `/tf_static` remapped to the namespace: `robot_state_publisher`, the controller manager (in Gazebo, or `ros2_control_node` for mock hardware), the three controller spawners, the EKF, `twist_mux` ([How commands reach the base](#how-commands-reach-the-base-twist_mux)), and slam_toolbox or AMCL ([Mapping and localization](#mapping-and-localization)) or Nav2 with AMCL ([Navigation with Nav2](#navigation-with-nav2)). Sets `use_sim_time` for its own nodes, so it also runs on its own. The namespace is absolute because the gz topic names in the URDF are: an enclosing namespace must not move the ROS side away from them. Phase 9 includes it once per robot |
 | `config/twist_mux.yaml` | `twist_mux`'s inputs: teleop (`cmd_vel_teleop`, priority 100) over Nav2 (`cmd_vel_smoothed`, priority 10), both with a 0.5 s timeout, stamped; the reason for each value is next to it |
-| `rviz/robot.rviz` | RViz view of one robot: model, TF, scan (best effort), EKF and wheel odometry. Topic names are relative, so they resolve in the namespace RViz runs in. The TF display starts with the frames of the visual-only parts hidden (shell, bumpers, tote tray, stop button, status light, lidar mount, wheel hubs); tick them under TF > Frames |
+| `rviz/robot.rviz` | RViz view of one robot: model, TF, the three scans (best effort: the puck's `scan` red, the corner lidars' `scan_corner_fl` blue and `scan_corner_rr` magenta), EKF and wheel odometry. Topic names are relative, so they resolve in the namespace RViz runs in. The TF display starts with the frames of the visual-only parts hidden (shell, groove, bumpers, tote tray, stop button, status light, the three lidar mounts, wheel hubs); tick them under TF > Frames |
 | `rviz/map.rviz` | RViz view of the map, used instead of `robot.rviz` when `localization` is not `none`: fixed frame `map`, the whole hall from above, the map (`/map`, transient local), scan, model, TF, AMCL's particle cloud and pose, the ground-truth pose (magenta arrow) and the "2D Pose Estimate" tool on the relative `initialpose` |
 | `rviz/nav.rviz` | RViz view of Nav2, used instead of `map.rviz` when `navigation:=true`: fixed frame `map`, the whole hall from above, the map, the keep-out and speed masks, both costmaps, the planned path, the footprint, the collision monitor's field and the points it checks, the scan, AMCL's particles and the robot; the tools "2D Pose Estimate", "2D Goal Pose", "Publish Point" and "Measure" ([The navigation view](#the-navigation-view-navrviz)) |
 | `warehouse_bringup/hold_to_drive.py` | The teleop window's logic: which command to send for the keys held, and when, within its speed caps (reverse, manual mode). Plain Python, no Qt and no ROS |
@@ -243,19 +243,20 @@ above. Like the other views it runs in `/robot1`, so a relative topic such as `p
 | Planning keepout mask | `/keepout_global_filter_mask` | Where the planner may not put the robot's centre: purple where lethal (each keep-out zone grown 0.65 m), then the ramp out to 0.95 m, cyan at the core's edge (99), then red fading to blue (98 down to 1). Faint (alpha 0.3) |
 | Speed mask | `/speed_filter_mask` | The speed zones grown by their braking margins: 30 (0.3 m/s, 0.80 m) blue-violet, 50 (0.5 m/s, 0.70 m) purple. Faint |
 | Controller keepout mask | `/keepout_local_filter_mask` | The keep-out zones grown 0.10 m, which the controller checks the footprint against. Off at start: it lies under the planning mask's purple core |
-| Global costmap | `global_costmap/costmap` | What the planner plans on: the map's walls and what the scan sees, each with its inflation. Faint (alpha 0.3) |
-| Local costmap | `local_costmap/costmap` | What the controller checks the path ahead against: what the scan sees and its inflation, in a 4 x 4 m window that moves with the robot |
+| Global costmap | `global_costmap/costmap` | What the planner plans on: the map's walls and what the three scans see, each with its inflation. Faint (alpha 0.3) |
+| Local costmap | `local_costmap/costmap` | What the controller checks the path ahead against: what the three scans see and its inflation, in a 4 x 4 m window that moves with the robot |
 | Path | `plan` | The planner's path to the goal (blue) |
 | Footprint | `local_costmap/published_footprint` | The outline grown by its 0.04 m padding, as the local costmap uses it (white) |
 | Safety field | `velocity_fields` | The collision monitor's field for the last command it checked (orange). It grows and shrinks with the speed band: `rotate`, `slow`, `aisle`, `fast`, ... ([warehouse_description README](../warehouse_description/README.md#the-safety-fields-safety_fields)) |
-| Collision points | `collision_monitor/collision_points_marker` | The scan points the monitor checks against the field |
-| LaserScan | `scan` | The lidar puck's scan (red) |
+| Collision points | `collision_monitor/collision_points_marker` | The points of the three scans that the monitor checks against the field |
+| LaserScan (scan) | `scan` | The lidar puck's scan, 0.34 m above the floor (red) |
+| LaserScan (scan_corner_fl), (scan_corner_rr) | `scan_corner_fl`, `scan_corner_rr` | The corner lidars' scans, 0.17 m above the floor (blue front-left, magenta rear-right): what passes under the puck's plane, such as the low post of `safety_scenarios coverage` |
 | ParticleCloud | `particle_cloud` | AMCL's particles |
 | RobotModel | `robot_description` | The robot |
 
 Each display subscribes with a QoS its publisher can serve (`ros2 topic info -v`, measured on
 2026-11-16). The map and both costmaps are reliable and transient local, so RViz gets them
-whenever it starts. The scan and the particles are best effort: a reliable display would receive
+whenever it starts. The scans and the particles are best effort: a reliable display would receive
 nothing from them. The path, the footprint, the field and the points are reliable. The field is
 sent when the collision monitor starts and with each command after that, so it changes only
 while the robot is given commands.
@@ -285,7 +286,7 @@ with a window: with Nav2 up, the panel should show both as active.
 
 The three masks (stage S6b) come from the filter servers in the system scope, so their topics
 are absolute, and they are latched like the map: RViz draws them whenever it starts. The colour
-scheme is `costmap`, which leaves value 0 (no zone) transparent. Stage S7 adds the two corner
+scheme is `costmap`, which leaves value 0 (no zone) transparent. Stage S7 added the two corner
 lidars' scans.
 
 Checked without a window on 2026-11-16 (RViz itself does not start without a display: its GL
@@ -608,6 +609,7 @@ ros2 topic info -v /robot1/cmd_vel_teleop   # twist_mux subscribes; the teleop w
 ros2 topic info -v /robot1/tf          # publishers: robot_state_publisher and ekf_filter_node
 ros2 topic echo /robot1/odom/wheel --field child_frame_id      # base_footprint, no prefix
 ros2 topic hz /robot1/scan             # 10 Hz (when Gazebo runs at real time)
+ros2 topic hz /robot1/scan_corner_fl   # 10 Hz too, and scan_corner_rr
 # TF tools listen on /tf, so remap them to the robot's tree:
 ros2 run tf2_tools view_frames --ros-args -r /tf:=/robot1/tf -r /tf_static:=/robot1/tf_static
 ros2 run rqt_tf_tree rqt_tf_tree --ros-args -r /tf:=/robot1/tf -r /tf_static:=/robot1/tf_static

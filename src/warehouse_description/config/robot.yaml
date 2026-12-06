@@ -2,15 +2,17 @@
 #
 # Rule: geometry is generated, tuning is validated. The xacro reads this file with
 # xacro.load_yaml(), so the URDF never repeats a number from here. Tuning files that need the
-# same numbers (controllers.yaml, and Nav2's nav2_params.yaml with the safety fields; the
-# battery later) must agree with this file: change them together (nothing checks this
-# automatically, ADR-008).
+# same numbers (controllers.yaml, and Nav2's nav2_params.yaml with the operating limits and the
+# safety fields; the battery later) must agree with this file: change them together. Nothing
+# checks this automatically (ADR-008), with one exception: warehouse_layout's generate and
+# masks commands stop with an error while Nav2's velocity smoother does not repeat
+# operating_limits (below), because the speed zones' masks are sized from them.
 #
 # Units are SI (metres, kilograms, seconds, radians), except keys ending in _deg (degrees).
 # Heights (clearance, deck_height, height, ...) are measured from the floor. x and y are
 # measured from the robot centre, base_link, which sits on the drive axle. REP-103 axes:
 # x forward, y left, z up.
-revision: B
+revision: C
 
 # Outline of the body seen from above. It is also the Nav2 footprint (Phase 3), so every visible
 # part of the robot stays inside it (the wheels' collision spheres stick out 3.5 cm, inside the
@@ -25,6 +27,15 @@ body:
   deck_height: 0.30        # top of the deck: the tote tray and the lidar puck stand on it
   mass: 32.6               # chassis, battery, drive units and electronics
   com_height: 0.145        # battery low in the chassis: 2 cm below the body's centre (0.165)
+
+# Rev C: a groove runs round the body, and the two corner lidars look out through it. Between
+# bottom and top the body is set back by inset on every side, so a lidar at a corner of the
+# set-back body sees along both faces next to it (264 degrees) without the body in its plane.
+# Visual only: the collision box and the outline stay as they are.
+groove:
+  bottom: 0.14             # the bumpers' top: the corner lidars stand on it
+  top: 0.20
+  inset: 0.03
 
 # Where the one 400 x 300 mm tote rides: on the rear part of the deck, its long side along x.
 # A low rim, the tote tray, marks the place.
@@ -63,12 +74,33 @@ limits:
   wheel_max_velocity: 22.0 # rad/s; 1.2 m/s while turning at 2 rad/s needs 21.3 rad/s
   wheel_max_effort: 20.0   # N m per wheel motor (URDF joint limit; accelerating needs about 2 N m)
 
-# 2D lidar (Rev B): a 360 degree puck standing on the deck near the front edge, TurtleBot
-# style. It scans one horizontal plane all around the robot. Everything else on the deck stays
-# at least 2 cm below that plane, so the scan never hits the robot (0 self-hits). What the puck
-# cannot see: obstacles below the plane, and much of the rear once a tote rides on the tray.
-# Phase 3 decides how to cover them (plan §2.6, Rev C).
+# Operating limits: how fast Nav2 drives and how hard it brakes (plan §2.6), below the hard
+# limits above. This file is their one source. Nav2 cannot read it, so its parameter file
+# (warehouse_navigation/config/nav2_params.yaml) repeats them by hand: the velocity smoother's
+# max_velocity, min_velocity, max_accel and max_decel, the controller's desired_linear_vel,
+# rotate_to_heading_angular_vel and max_angular_accel, the behavior server's
+# max_rotational_vel and rotational_acc_lim. The speed zones' masks are sized from
+# max_velocity and max_deceleration (warehouse_layout's masks.py), and warehouse_layout's
+# generate and masks commands stop with an error while the velocity smoother has other values.
+operating_limits:
+  max_velocity: 1.0               # m/s forward, on the open floor (Nav2 never reverses)
+  max_angular_velocity: 1.0       # rad/s, both directions
+  max_acceleration: 0.5           # m/s^2
+  max_deceleration: -1.0          # m/s^2, negative by convention
+  max_angular_acceleration: 2.5   # rad/s^2, both directions
+
+# 2D lidars, each a block named lidar_<where>: the xacro's lidar_2d macro makes one sensor of
+# each (urdf/robot.urdf.xacro), and robot_config reads them all as one list. Every block has
+# the same keys. topic is the ROS topic in the robot's namespace; the frame of the scans is
+# <block name>_link. gpu_lidar renders the scene, so it sees the robot's own visuals: each
+# lidar's plane is kept clear of the body (0 self-hits).
+#
+# The puck (Rev B): 360 degrees on the deck near the front edge, TurtleBot style. Everything
+# else on the deck stays at least 2 cm below its plane. It is the localization scan (AMCL,
+# slam_toolbox, the map). What it cannot see: obstacles below 0.34 m, and much of the rear
+# once a tote rides on the tray. Rev C adds the two corner lidars below for both.
 lidar_front:
+  topic: scan
   x: 0.25                  # 7 cm behind the front of the outline
   y: 0.0
   height: 0.34             # scan plane, 4 cm above the deck
@@ -81,6 +113,45 @@ lidar_front:
   noise_stddev: 0.01       # m
   housing_radius: 0.05     # the puck's base; its spinning head is a little narrower
   housing_height: 0.06     # from the deck to the top of the head (0.30 to 0.36 m)
+
+# The corner lidars (Rev C, plan §3.5): front-left facing +45 degrees and rear-right facing
+# -135 degrees, each standing on the groove's floor at a corner of the set-back body. 264
+# degrees keep the edge rays 3 degrees off the body faces on either side, so the pair sees all
+# round the robot at 0.17 m, outside the body: low obstacles the puck passes over, and the
+# rear that a tote will hide from the puck (Phase 4). Their plane is 2 cm above the wheels'
+# tops (0.15 m), 3 cm above the bumpers and 3 cm below the groove's top; above the docks'
+# 0.12 m contact bars and below a 0.20 m tote on the floor.
+lidar_corner_fl:
+  topic: scan_corner_fl
+  x: 0.29                  # the groove's corner: 0.32 - inset
+  y: 0.21                  # 0.24 - inset
+  height: 0.17             # scan plane, in the groove (0.14-0.20)
+  yaw_deg: 45.0            # bearing 0 of the scan points diagonally forward-left
+  fov_deg: 264.0           # from -87 to +177 degrees of the robot's x axis
+  samples: 529             # 0.5 degrees apart, both ends included
+  update_rate: 10.0        # Hz
+  # 5 cm hides the lidar's own head (radius 2.4 cm). Phase 1's 10 cm would also hide a post
+  # 2 cm from the body next to the lidar's own corner, which the other lidar cannot see.
+  range_min: 0.05
+  range_max: 10.0          # ample for near-field safety; the costmaps use 5 m at most
+  noise_stddev: 0.01       # m
+  housing_radius: 0.03     # its base, which fills the groove's depth at the corner
+  housing_height: 0.04     # from the groove's floor to the top of the head (0.14 to 0.18 m)
+
+lidar_corner_rr:
+  topic: scan_corner_rr
+  x: -0.29
+  y: -0.21
+  height: 0.17
+  yaw_deg: -135.0          # diagonally backward-right: from +93 to +357 degrees of the robot's x axis
+  fov_deg: 264.0
+  samples: 529
+  update_rate: 10.0
+  range_min: 0.05
+  range_max: 10.0
+  noise_stddev: 0.01
+  housing_radius: 0.03
+  housing_height: 0.04
 
 # IMU in the centre of the base, read through ros2_control (imu_sensor_broadcaster).
 imu:

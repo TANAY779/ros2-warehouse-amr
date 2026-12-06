@@ -5,9 +5,10 @@ The robot: a tote-carrying pick-assist AMR of our own design (plan §2.6, D1), d
 (`hardware:=gz`) and mock hardware without a simulator (`hardware:=mock`), through ros2_control
 (D2).
 
-**Revision B** (Phase 1): a diff-drive base (Rev A: body, drive with sphere wheel collisions,
-casters, ros2_control) plus the first sensors (Rev B: a 360° lidar puck on the deck and an IMU
-read through ros2_control). No cameras until Rev E.
+**Revision C** (Phase 3, stage S7): a diff-drive base (Rev A: body, drive with sphere wheel
+collisions, casters, ros2_control), the first sensors (Rev B: a 360° lidar puck on the deck and an
+IMU read through ros2_control) and two low corner lidars in a groove round the body (Rev C:
+`scan_corner_fl` and `scan_corner_rr`, 0.17 m above the floor). No cameras until Rev E.
 
 **The look** (the owner's design review, 2026-11-05): safety yellow and charcoal, built from simple
 parts that are easy to tell apart.
@@ -20,7 +21,9 @@ parts that are easy to tell apart.
 | Tote tray: a 1.5 cm rim on the rear part of the deck | grey | `tote_tray_link` | `deck.xacro` (`tote_tray`) |
 | Emergency-stop button, front-right corner of the deck | red | `emergency_stop_link` | `deck.xacro` (`emergency_stop`) |
 | Status light, front-left corner of the deck | green (set in `materials.xacro`) | `status_light_link` | `deck.xacro` (`status_light`) |
+| Groove round the body (Rev C), where the corner lidars stand | dark grey | `groove_link` | `body.xacro` (`groove`) |
 | Lidar puck: fixed base and spinning head | graphite, black | `lidar_front_mount_link`, `lidar_front_link` | `lidar.xacro` |
+| Corner lidars (Rev C): fixed base and head, front-left and rear-right | graphite, black | `lidar_corner_<fl\|rr>_mount_link`, `lidar_corner_<fl\|rr>_link` | `lidar.xacro` |
 | Wheels: tyre and hub | black, grey | `<side>_wheel_link`, `<side>_wheel_hub_link` | `drive.xacro` (`wheel`) |
 | Casters | grey | `<position>_caster_link` | `drive.xacro` (`caster`) |
 
@@ -28,20 +31,20 @@ parts that are easy to tell apart.
 
 | File | What it does |
 |---|---|
-| `config/robot.yaml` | The single source of the geometry: outline, heights, masses, wheels, casters, hard limits, the tote tray, the lidar and the IMU, and the inputs of the safety fields (`safety`: reaction time, stop margin, rotation margin). The xacro reads it with `xacro.load_yaml()`; nothing in the URDF repeats its numbers. Purely cosmetic sizes (bumper depth, button size) are named properties in the module that draws them |
+| `config/robot.yaml` | The single source of the geometry: outline, heights, masses, the groove, wheels, casters, hard limits, Nav2's operating limits (`operating_limits`: its top speed, turn rate, accelerations and braking, which `nav2_params.yaml` repeats and the speed zones' masks are sized from), the tote tray, the three lidars (one `lidar_<where>` block each) and the IMU, and the inputs of the safety fields (`safety`: reaction time, stop margin, rotation margin). The xacro reads it with `xacro.load_yaml()`; nothing in the URDF repeats its numbers. Purely cosmetic sizes (bumper depth, button size) are named properties in the module that draws them |
 | `config/controllers.yaml` | ros2_control: controller manager (100 Hz, `enforce_command_limits`), `joint_state_broadcaster`, `diff_drive_controller`, `imu_sensor_broadcaster`. Keys start with `/**/` so they match in any namespace |
 | `urdf/robot.urdf.xacro` | Top level: the `namespace` and `hardware` arguments, loads `robot.yaml`, includes the parts below |
 | `urdf/inertia.xacro` | `<inertial>` macros for a box, a cylinder and a sphere |
 | `urdf/materials.xacro` | The colour palette for RViz and Gazebo, and the status light's colour (one property, for Phase 9's per-robot colours) |
 | `urdf/base.xacro` | `base_footprint` (root, on the floor), `base_link` (on the drive axle) with the chassis visuals, one collision box and the body inertia |
-| `urdf/body.xacro` | The body's visible parts, one macro each: `chassis` (charcoal, inside `base_link`), `shell` (yellow panels) and `bumper` (front and rear) |
+| `urdf/body.xacro` | The body's visible parts, one macro each: `chassis` (charcoal, inside `base_link`), `shell` (yellow panels), `groove` (the set-back band between the bumpers and the upper shell) and `bumper` (front and rear). xacro stops with an error if the groove does not fit between them |
 | `urdf/deck.xacro` | What stands on the deck, one macro each: `tote_tray`, `emergency_stop`, `status_light` |
 | `urdf/drive.xacro` | The two wheels (continuous joints, sphere collisions, a tyre and a hub) and the two frictionless casters |
-| `urdf/lidar.xacro` | A 2D lidar puck macro: the fixed base (`<name>_mount_link`), the spinning head (`<name>_link`, the scan plane) and the gz `gpu_lidar` sensor. Rev B uses it once (`lidar_front`) |
+| `urdf/lidar.xacro` | A 2D lidar macro, `lidar_2d`: the fixed base (`<name>_mount_link`), the head (`<name>_link`, the scan plane) and the gz `gpu_lidar` sensor, all from one `robot.yaml` block. Rev C calls it three times: `lidar_front` on the deck, `lidar_corner_fl` and `lidar_corner_rr` on the groove's floor |
 | `urdf/imu.xacro` | The IMU link and its gz `imu` sensor with Gaussian noise |
 | `urdf/ros2_control.xacro` | The `<ros2_control>` block (wheel velocity commands, wheel and IMU states) with the hardware plugin for `gz` or `mock`, and the `gz_ros2_control` system plugin for `gz` |
 | `urdf/gazebo.xacro` | Gazebo-only systems: the ground-truth `OdometryPublisher` |
-| `warehouse_description/robot_config.py` | Python module: `robot_config.load()` returns `robot.yaml` as a frozen dataclass plus the numbers derived from it (half length and width, inscribed and circumscribed radii with and without padding, the scan plane height, the outline as a polygon and as Nav2's `footprint` string). `load_base()` adds the base's limits from `controllers.yaml`, and `field_need()` is the sweep model of the safety fields ([below](#the-safety-fields-safety_fields)). Other packages' Python code uses it instead of copying numbers (the warehouse layout's fit rules, Nav2's footprint) |
+| `warehouse_description/robot_config.py` | Python module: `robot_config.load()` returns `robot.yaml` as a frozen dataclass plus the numbers derived from it (half length and width, inscribed and circumscribed radii with and without padding, the outline as a polygon and as Nav2's `footprint` string). Every lidar is in one list, `lidars`, in the file's order (`lidar(name)` finds one, `puck` is `lidar_front`, `scan_plane_height` the puck's height), and `Lidar.to_base()` turns a scan into points round the robot. The loader checks the new keys of Rev C: every lidar block complete with a topic of its own, a lidar below the deck inside the groove, the groove between the bumpers and the deck, and the operating limits inside the hard limits. `load_base()` adds the base's limits from `controllers.yaml`, and `field_need()` is the sweep model of the safety fields ([below](#the-safety-fields-safety_fields)). Other packages' Python code uses it instead of copying numbers (the warehouse layout's fit rules, Nav2's footprint) |
 | `warehouse_description/safety_fields.py` | `ros2 run warehouse_description safety_fields`: what each safety field must cover, next to the field in `warehouse_navigation`'s `nav2_params.yaml` ([below](#the-safety-fields-safety_fields)). Reads files only, no ROS node |
 | `scripts/safety_fields` | Starts the tool above. CMake installs it as `lib/warehouse_description/safety_fields`, the file `ros2 run` runs |
 
@@ -57,6 +60,8 @@ The robot's numbers in Python (after `colcon build` and sourcing the workspace):
 ```bash
 python3 -c "from warehouse_description import robot_config as rc; c = rc.load(); print(c.r_circumscribed_padded, c.scan_plane_height)"
 # 0.45607017003965516 0.34
+python3 -c "from warehouse_description import robot_config as rc; print([(l.topic, l.height) for l in rc.load().lidars])"
+# [('scan', 0.34), ('scan_corner_fl', 0.17), ('scan_corner_rr', 0.17)]
 ```
 
 Build and check the URDF by hand:
@@ -73,13 +78,16 @@ gz sdf -p /tmp/robot.urdf | less    # what Gazebo makes of it (merged links, fri
 ```text
 odom ──(EKF)──> base_footprint ──> base_link            (drive axle, 0.075 m above the floor)
                                    ├── lidar_front_link (0.25, 0, 0.34 m: the scan plane)
+                                   ├── lidar_corner_fl_link (0.29, 0.21, 0.17 m, turned +45°)
+                                   ├── lidar_corner_rr_link (-0.29, -0.21, 0.17 m, turned -135°)
                                    ├── imu_link         (0, 0, 0.10 m)
                                    ├── left_wheel_link, right_wheel_link (joint_states)
                                    │   └── left_wheel_hub_link, right_wheel_hub_link
                                    ├── front_caster_link, rear_caster_link
-                                   └── shell_link, front_bumper_link, rear_bumper_link,
-                                       tote_tray_link, emergency_stop_link,
-                                       status_light_link, lidar_front_mount_link
+                                   └── shell_link, groove_link, front_bumper_link,
+                                       rear_bumper_link, tote_tray_link, emergency_stop_link,
+                                       status_light_link, lidar_front_mount_link,
+                                       lidar_corner_fl_mount_link, lidar_corner_rr_mount_link
 ```
 
 The links in the last group and the hubs are visual only: fixed, massless, one colour each
@@ -127,7 +135,34 @@ already includes them.
   stop button 0.316 m, status light 0.318 m, the puck's base 0.32 m).
   What the puck cannot see: anything below 0.34 m (pallets, forks, the 0.30 m bodies of other
   robots like this one; only their pucks show) and, once a tote rides on the tray, much
-  of the rear. Phase 3 decides how to cover both (plan §2.6, Rev C).
+  of the rear. Rev C's corner lidars cover both (next note). The puck stays the localization
+  scan: AMCL, slam_toolbox and the map use `scan` only.
+- **Two corner lidars in a groove (Rev C), 0 self-hits.** Between 0.14 and 0.20 m the body is
+  set back by 3 cm on every side: the groove. A lidar stands on the groove's floor at the
+  front-left and at the rear-right corner of the set-back body (0.29, 0.21 and -0.29, -0.21) and
+  scans at 0.17 m. Each looks diagonally outwards (+45° and -135°) over 264°: 529 rays 0.5°
+  apart, both ends included, 10 Hz, 0.05-10 m, noise σ 0.01 m. 264° keeps each edge ray 3° off
+  the two set-back faces next to the lidar, so the body is never in its plane: the edge ray runs
+  along the 3 cm gap between the face and the outline, and nothing of the body crosses 0.17 m in
+  that gap (the bumpers end at 0.14 m, the wheels' tops are at 0.15 m, the wheel arches at
+  0.165 m, the upper shell starts at 0.20 m). `range_min` 0.05 m hides the lidar's own head
+  (radius 2.4 cm); the puck's 0.10 m would also hide a post 2 cm from the body next to the
+  lidar's own corner, which the other lidar cannot see. Standing in the open for 10 s
+  (`safety_scenarios coverage --empty`), each of the three lidars showed 0 points within the
+  outline + 0.01 m in 131 scans. While Nav2 drove the robot at up to 1.0 m/s, they showed 0 in
+  606 scans each over 28 m, and 0 in 6,498 scans each over goals 1-20 (316.5 m), where the
+  nearest point any of them saw lay 0.20 m from the outline (stage S7).
+- **What the two corner lidars cover.** In the robot's frame the front-left lidar sees from -87°
+  (right) through ahead to +177° (behind), the rear-right one from +93° through behind to +357°.
+  So each side of the robot is in view of at least one of them: the front and the left of the
+  front-left one, the rear and the right of the rear-right one. Neither sees the other: each
+  points away from it. Their only common blind spots are two slivers under 2 mm thick, along the
+  right face next to the front-right corner and along the left face next to the rear-left corner,
+  where an edge ray leaves the outline; nothing that can stand there is thinner. What is lower
+  than 0.17 m, such as the docks' 0.12 m contact bars, shows in no scan; a 0.20 m box on the
+  floor shows in the corner scans only, and a body taller than 0.34 m also in the puck's.
+  `safety_scenarios coverage` puts a 7 cm post 2 cm from the outline at 8 bearings round the
+  robot, 1.0 m and 0.20 m tall, and counts its points (`warehouse_system_tests`).
 - **One colour per link.** RViz 2 (Jazzy) draws every `<visual>` of a link in the material of the
   link's first visual: `rviz_default_plugins` passes no per-visual material for primitive shapes.
   A body built as differently coloured visuals of `base_link` showed up in RViz in one colour.
@@ -166,7 +201,7 @@ already includes them.
 
 ## The safety fields: `safety_fields`
 
-Nav2's collision monitor stops the robot when the lidar has points inside a *field*, a polygon
+Nav2's collision monitor stops the robot when the lidars have points inside a *field*, a polygon
 round the robot. The field depends on the command: one polygon per band of commanded speed v and
 turn rate ω, six bands in all (`velocity_fields` in `warehouse_navigation`'s
 `config/nav2_params.yaml`, plan §3.4). The monitor uses the first band that contains the command.
@@ -195,7 +230,7 @@ and the extents are grown by the stop margin. Each input and the file it comes f
 | Rotation margin | 0.08 m | `robot.yaml`: `safety.rotation_margin` |
 | The base's limits | v -0.3 … 1.2 m/s, ω ±2.0 rad/s | `controllers.yaml`: `diff_drive_controller` `linear.x`, `angular.z` |
 | Angular braking | 3.0 rad/s² | `controllers.yaml`: `angular.z.max_deceleration` |
-| Nav2's limits | v 0.0 … 1.0 m/s, ω ±1.0 rad/s | `nav2_params.yaml`: `velocity_smoother` |
+| Nav2's limits | v 0.0 … 1.0 m/s, ω ±1.0 rad/s | `nav2_params.yaml`: `velocity_smoother`, which repeats `robot.yaml`'s `operating_limits`. The tool reads the smoother on purpose: it asks which commands can reach the monitor, and every command of Nav2's passes the smoother |
 | The bands | ranges and polygons | `nav2_params.yaml`: `collision_monitor` `velocity_fields` |
 
 **The table** (its first lines list the files and these inputs):
@@ -261,9 +296,10 @@ refuses the cycle. If `warehouse_navigation` is not built, the tool says so; bui
 | Rev | Phase | Change |
 |---|---|---|
 | A | 1 | Body, drive with sphere wheel collisions, casters, ros2_control for `gz` and `mock` |
-| B | 1 | 360° lidar puck on the deck (`scan`), IMU through ros2_control; body restyled in safety yellow and charcoal with a tote tray, an emergency-stop button and a status light (current). A front-left corner scanner in a groove around the body (264°, scan plane 0.20 m) came first; the owner replaced it on 2026-11-05 |
+| B | 1 | 360° lidar puck on the deck (`scan`), IMU through ros2_control; body restyled in safety yellow and charcoal with a tote tray, an emergency-stop button and a status light. A front-left corner scanner in a groove around the body (264°, scan plane 0.20 m) came first; the owner replaced it on 2026-11-05 |
+| C | 3 | Two corner lidars, `scan_corner_fl` (front-left, +45°) and `scan_corner_rr` (rear-right, -135°), 264° at 0.17 m, in a groove round the body (0.14-0.20 m, 3 cm deep); `robot.yaml` gains `operating_limits` (Nav2's speeds and braking), next to the safety-field inputs `safety` of stage S2b. No tote yet (Phase 4) (current) |
 
-Later revisions (rear and low coverage, charging contacts, cameras, ...) are listed in plan §2.6.
+Later revisions (charging contacts, cameras, ...) are listed in plan §2.6.
 
 ## Checking a change
 

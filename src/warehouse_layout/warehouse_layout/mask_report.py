@@ -128,10 +128,11 @@ def read_inputs(src, map_path=None):
     layout_path = os.path.join(src, 'warehouse_layout', 'config', 'layout.yaml')
     layout = model.load(layout_path, robot=robot_config.load(robot_path))
     nav2 = masks.read_nav2_limits(masks.nav2_params_path(src))
+    masks.check_nav2_limits(layout.robot, nav2)
     if map_path is None:
         map_path = os.path.join(src, 'warehouse_navigation', 'maps', f'{layout.name}.yaml')
     slam = occupancy.load(map_path)
-    return Inputs(src, layout_path, robot_path, layout, nav2, masks.build(layout, nav2),
+    return Inputs(src, layout_path, robot_path, layout, nav2, masks.build(layout),
                   map_path, slam)
 
 
@@ -587,8 +588,9 @@ def margin_lines(built):
             f'{margin.braking:.3f} + latency {top} x {found.latency:.2f} {margin.latency:.3f} + '
             f'localization {found.localization:.3f} = {margin.needed:.3f} m, rounded up: '
             f'{margin.margin:.2f} m (mask value {margin.value})')
-    lines.append(f'  (top speed {top} m/s and braking {braking} m/s²: the velocity smoother\'s '
-                 f'max_velocity and max_decel in {masks.PACKAGE}/{masks.NAV2_PARAMS})')
+    lines.append(f'  (top speed {top} m/s and braking {braking} m/s²: robot.yaml\'s '
+                 f'operating_limits, which the velocity smoother in '
+                 f'{masks.PACKAGE}/{masks.NAV2_PARAMS} repeats)')
     return lines
 
 
