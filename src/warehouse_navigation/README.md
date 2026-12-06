@@ -23,8 +23,9 @@ follows in Phase 5.
 | `config/costmap_filters.yaml` | The parameters of the zones' servers: a mask server and a filter info server per mask, and `lifecycle_manager_filters`. Keys `/**/<name>`, so they match in the container |
 | `launch/costmap_filters.launch.py` | System scope: one process, `filter_container` (a `component_container_isolated`), with the six servers and `lifecycle_manager_filters`, serving the three masks and their filter info on latched, absolute topics. `masks`: the folder of `keepout_global.yaml`, `keepout_local.yaml` and `speed.yaml` (default `masks/`); refuses a folder that lacks one, before it starts anything. `warehouse_bringup`'s `sim.launch.py navigation:=true` includes it ([Keep-out and speed zones](#keep-out-and-speed-zones)) |
 | `config/nav2_params.yaml` | Nav2's parameters: the ten servers that `nav2_bringup`'s `navigation_launch.py` starts, and both costmaps with their zone filters. In Nav2's own style (plain node keys such as `controller_server:`, and `<robot_namespace>`), with the reason for every changed value next to it |
-| `behavior_trees/` | `navigate_to_pose.xml` and `navigate_through_poses.xml`: Nav2's two default behaviour trees without the recovery that drives the robot backwards |
-| `launch/navigation.launch.py` | Robot scope: Nav2 and AMCL in one process, `nav2_container`. Processes `params_file` (default `config/nav2_params.yaml`), starts the container with it, loads AMCL through `localization.launch.py` and the Nav2 servers through `navigation_launch.py`. `namespace`, `use_sim_time`, `x`, `y`, `yaw` as for AMCL. `robot.launch.py navigation:=true` includes it |
+| `behavior_trees/` | `navigate_to_pose.xml` and `navigate_through_poses.xml`: Nav2's two default behaviour trees without the recovery that drives the robot backwards, and with 100 ms for each costmap clear |
+| `launch/navigation.launch.py` | Robot scope: Nav2 and AMCL in one process, `nav2_container`. Processes `params_file` (default `config/nav2_params.yaml`), starts the container with it, loads AMCL through `localization.launch.py` and the Nav2 servers through `navigation_launch.py`, and starts `speed_limit_guard` next to it. `namespace`, `use_sim_time`, `x`, `y`, `yaw` as for AMCL. `robot.launch.py navigation:=true` includes it |
+| `scripts/speed_limit_guard` | Robot scope, a Python node of its own: passes the speed zones' limit from the SpeedFilter (`speed_limit_raw`) on to the controller (`speed_limit`), and never a value that is no zone's limit, such as the 30 m/s a clear of the local costmap can make the filter send (stage S6c, [What a clear does to the speed limit](#what-a-clear-does-to-the-speed-limit)) |
 
 ## The EKF (plan D3)
 
@@ -256,12 +257,14 @@ and the ten servers that `nav2_bringup`'s `navigation_launch.py` always starts. 
 component gets its own executor thread, so a slow planner cannot hold up another server's bond
 heartbeat (ROS 2 skill, `lifecycle-components.md` §6). One process for the thirteen nodes (AMCL,
 the ten servers, two lifecycle managers) also means one DDS participant instead of thirteen.
+Next to it runs one small process of our own, `/robot1/speed_limit_guard` (stage S6c), between
+the speed zones and the controller ([below](#what-a-clear-does-to-the-speed-limit)).
 
 | Server | What it does here |
 |---|---|
 | `bt_navigator` | Runs a behaviour tree per goal: plan, follow, recover ([below](#the-behaviour-trees)). Serves the actions `navigate_to_pose` and `navigate_through_poses` |
 | `planner_server` | Plans the path with Smac 2D on the global costmap: the map, the scan, inflation and the planning keep-out mask |
-| `controller_server` | Follows the path on the local costmap at 20 Hz: the Rotation Shim turns the robot in place until it faces the path, then Regulated Pure Pursuit drives, no faster than the speed zone's limit on `speed_limit` |
+| `controller_server` | Follows the path on the local costmap at 20 Hz: the Rotation Shim turns the robot in place until it faces the path, then Regulated Pure Pursuit drives, no faster than the speed zone's limit on `speed_limit` (from `speed_limit_guard`) |
 | `behavior_server` | The recoveries the trees call: a turn in place (`spin`) and a wait |
 | `velocity_smoother` | Holds the commands to the operating limits: 1.0 m/s, 1.0 rad/s, +0.5 and -1.0 m/s² |
 | `collision_monitor` | The last check before the base: stops the robot when the scan has points inside the field for the commanded speed ([below](#the-safety-fields)) |
@@ -356,7 +359,10 @@ undock, plan P3-D12), and once a tote rides on the tray the robot cannot see beh
 copies from the first run on: a tree whose behaviour has no server fails as soon as the
 navigator loads it, so the stock trees would need the back-up behaviour loaded, and that would
 let Nav2 reverse. When planning or following fails, the recoveries take turns: clear both
-costmaps, turn 90° in place, wait 5 s. After 6 failed rounds the goal fails.
+costmaps, turn 90° in place, wait 5 s. After 6 failed rounds the goal fails. The second change
+(stage S6c): each clear waits up to 100 ms for the costmap's answer (`server_timeout="100"`),
+not the navigator's 20 ms, because since the zones a clear takes up to 28 ms
+([below](#what-a-clear-does-to-the-speed-limit)).
 
 ### The safety fields
 
@@ -402,7 +408,7 @@ publishes a speed limit while the robot stands on them.
 |---|---|---|---|
 | planning keep-out | `/keepout_global_filter_mask` | the KeepoutFilter of the global costmap: Smac plans round it | 100 (lethal) in each zone grown 0.65 m (the core), then 99 down to 1 out to 0.95 m (the ramp) |
 | controller keep-out | `/keepout_local_filter_mask` | the KeepoutFilter of the local costmap: RPP's collision check | 100 in each zone grown 0.10 m |
-| speed | `/speed_filter_mask` | the SpeedFilter of the local costmap: `/robot1/speed_limit` | 30 in the 0.3 m/s zones grown 0.80 m, 50 in the 0.5 m/s zones grown 0.70 m |
+| speed | `/speed_filter_mask` | the SpeedFilter of the local costmap: `/robot1/speed_limit_raw`, which `speed_limit_guard` passes on to `/robot1/speed_limit` | 30 in the 0.3 m/s zones grown 0.80 m, 50 in the 0.5 m/s zones grown 0.70 m |
 
 `ros2 run warehouse_layout generate` makes the masks from the layout, the robot's size and Nav2's
 top speed and braking ([masks/README.md](masks/README.md)); the
@@ -444,11 +450,13 @@ subscribes to its info topic, then to the mask topic the info names.
   centre stands in a core gets `START_OCCUPIED` from the planner, and `warehouse_ops navigate`
   says to drive it out by hand.
 - **The speed limit.** The SpeedFilter is in the local costmap only, which updates at 10 Hz (the
-  global one at 1 Hz). It publishes on `speed_limit_topic: <robot_namespace>/speed_limit`,
-  `/robot1/speed_limit`, where the controller listens (its own `speed_limit_topic: speed_limit`
-  is relative to `/robot1`); the filter's default would be under the costmap node. It publishes
+  global one at 1 Hz). It publishes on `speed_limit_topic: <robot_namespace>/speed_limit_raw`,
+  `/robot1/speed_limit_raw`; the filter's default would be under the costmap node. It publishes
   only when the limit changes, `0.0` meaning no limit, reliable and volatile: a subscriber that
-  joins later hears nothing until the next change. RPP then drives no faster than the limit. The
+  joins later hears nothing until the next change. `speed_limit_guard` passes each limit on to
+  `/robot1/speed_limit`, where the controller listens (its own `speed_limit_topic: speed_limit`
+  is relative to `/robot1`), and never a value that is no zone's limit
+  ([below](#what-a-clear-does-to-the-speed-limit)). RPP then drives no faster than the limit. The
   route server's `AdjustSpeedLimit` is left out, so nothing else writes there.
 
 #### See the zones
@@ -497,6 +505,13 @@ before leaving them, and the centre came no nearer than 0.74 m to those zones (t
 the aisle ends to the goal crosses the forklift area, so Smac's path bent north of it and passed
 the area with the centre 0.96 m away (just outside the 0.95 m ramp) and the outline 0.72 m.
 
+Again after stage S6c, with `speed_limit_guard` in place, on a fresh launch the same day: the
+goal `SUCCEEDED` after 49.3 s, no recovery, exit code 0. `speed_limit` printed six messages, and
+`speed_limit_raw` the same six: 0.3 at (2.22, 1.66), into the packing area's margin at 1.00 m/s;
+0.0 at (8.08, 2.37), out of it at 0.30 m/s; 0.5 at (8.59, 2.41) and 0.0 at (9.11, 2.42), across
+the margin of aisle 3's south end; 0.3 at (13.23, 3.19), the staff crossing's corner, and 0.0 at
+(13.84, 3.80). With no clear during the drive, the guard had nothing to replace.
+
 #### A goal inside a zone
 
 ```bash
@@ -543,9 +558,102 @@ filters: they subscribe again, and the SpeedFilter makes its speed-limit publish
 took longer than the 20 ms the tree waits for a costmap service (`default_server_timeout: 20`).
 The costmap still cleared (its log shows the filters subscribing again), but the tree counted the
 clear as failed. Before stage S6b, none of the 80 local clears in the earlier stages' run logs
-timed out. This is an open point, with the speed limit that such a reset can briefly
-publish (the
-[`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-with-the-zones-stage-s6b)).
+timed out. Stage S6c measured why and gave each clear 100 ms
+([below](#what-a-clear-does-to-the-speed-limit)). The same goal after that, in the launch of the
+S6c benchmark, from (25.03, 10.20): `FAILED` with 208 `NO_VALID_PATH` and exit code 1 after
+23.2 s, 14 failed plans, and no timeout. The six rounds ran in the tree's order, clear, turn, wait, clear, turn, wait, and
+`navigate` counted 15 recoveries: 9 clears of the global costmap, 2 of the local one, 2 turns and
+2 waits. The robot again only turned in place, its ground truth at (25.030, 10.203) throughout,
+the outline 0.80 m from the forklift area.
+
+#### What a clear does to the speed limit
+
+A clear of the local costmap (the service `clear_entirely_local_costmap`, which the trees call in
+their recoveries) resets every layer and every filter in it. Stage S6c found two side effects of
+that on the zones of stage S6b, measured them and fixed both. The numbers come from the same
+drives before and after the fix, each on a fresh launch: three goals in a row, `pick_2_09`
+(through the south end of aisle 2), `drop_pack_1` (in the packing area) and (25.0, 10.25), while
+a script cleared the local costmap whenever the robot drove faster than 0.1 m/s with its centre
+on a cell of the speed mask, at most once every 0.8 s, and the global costmap right after.
+
+**The reset.** A SpeedFilter that is reset forgets its filter info but keeps its mask. In Nav2
+1.3.13 its `resetFilter` (`speed_filter.cpp` lines 262-272) drops its subscriptions and its
+publisher, not the mask, and its `initializeFilter` (lines 90-93) sets `base` back to 0,
+`multiplier` back to 1 and the percentage flag back to off, then subscribes to the info topic
+again. Until the info server's latched message arrives again with `base` 0.0 and `multiplier`
+0.01, the filter computes limit = mask value x 1 + 0 (line 220): 30 m/s in a 0.3 m/s zone, 50 m/s
+in a 0.5 m/s one. It publishes every change (lines 242-259), and RPP takes any limit as its top
+speed without comparing it with its own (`regulated_pure_pursuit_controller.cpp` lines 492-510).
+
+**Before the fix**, 88 local clears: 22 of them made the filter publish a mask value as m/s,
+8 times 30.0 and 14 times 50.0, each for one costmap update (0.086-0.101 s), until the info
+message brought the right limit back. RPP then asked for up to 50 m/s. The velocity smoother let
+the speed rise by only 0.5 m/s² (0.025 m/s per 0.05 s step), so the robot gained 0.05-0.075 m/s
+before the limit came back. In the zones themselves `cmd_vel` reached 0.350 m/s in the packing
+area (cap 0.3) and 0.575 m/s at the south end of aisle 2 (cap 0.5), the ground truth 0.332 and
+0.562 m/s. By `evaluate_navigation`'s measure (`cmd_vel` at most the cap + 0.005, the ground
+truth the cap + 0.02) 26 commands and 67 ground-truth samples were over a cap, each command
+within 0.3 s after a reset value.
+
+**Why a relay and not another setting.** A percentage filter (type 1) would not help: the reset
+turns the percentage flag off as well, so the mask value is again read as m/s. No mask encoding
+helps either: during the reset the limit is the mask value itself, a whole number from 1 to 100,
+so at least 1 m/s, which is Nav2's top speed and more than any zone's limit. A change to the
+trees would not cover a clear that something else calls, as the script here did. Nav2 itself is
+not patched in this project. So the check sits between the filter and the controller.
+
+**The fix, `speed_limit_guard`.** The SpeedFilter now publishes on `/robot1/speed_limit_raw`
+(`speed_filter.speed_limit_topic` in `config/nav2_params.yaml`), and `scripts/speed_limit_guard`,
+which `launch/navigation.launch.py` starts, passes each message on to `/robot1/speed_limit`. It
+reads the same filter info and mask as the filter and works out every limit the zones can give,
+value x multiplier + base for each value in the mask: 0.3 and 0.5 m/s. A limit that is one of
+those, or 0.0 (no limit), goes on unchanged, stamp included. Anything else goes on as the lowest
+zone limit, 0.3 m/s, with a warning:
+
+```text
+[speed_limit_guard-12] [WARN] [1796515685.763908678] [robot1.speed_limit_guard]: speed_limit_raw sent 50 m/s, which is no zone limit (a clear of the local costmap resets the SpeedFilter): passed on 0.3 m/s, the lowest zone limit
+```
+
+The lowest limit is safe in every zone: a reset value comes only from a mask cell under the
+robot, so the robot is in a zone or its margin, whose limit is 0.3 or 0.5 m/s. In a 0.5 m/s zone
+it drives at 0.3 m/s for that one update, slower and never faster. When the info or the mask
+changes (after a new `generate`), the guard works the limits out again. It runs on the wall clock:
+it copies each message's stamp and needs no `/clock`. If it stops, the controller would keep its
+last limit and hear no new one, so the whole launch ends with it.
+
+**After the fix**, 65 local clears (28 on the 0.3 m/s zones' cells, 37 on the 0.5 m/s ones):
+`speed_limit_raw` carried 26 reset values (10 times 30.0, 16 times 50.0, 0.081-0.100 s each), and
+the guard warned 26 times. `speed_limit` carried 64 messages, every one 0.0, 0.3 or 0.5 m/s. In
+the zones themselves the command and the ground truth stayed at the cap: at most 0.300 and
+0.300 m/s in the packing area, 0.500 and 0.500 m/s at both ends of aisle 2, none over.
+
+**How long a clear takes.** The script also timed each call, from the request to the answer, as
+the caller waits. The local clear took 13.2-27.9 ms before the fix, median 17.4 ms (88 calls), and
+15.2-28.3 ms after it, median 18.5 ms (65 calls). The global clear, whose costmap has one filter,
+took 6.0-24.6 ms, median 8.6 ms (88 calls). The local costmap's log shows where the time goes
+(medians of the 88): 5.1 ms until the KeepoutFilter subscribes again (all layers and that filter
+reset), 8.5 ms more until the SpeedFilter subscribes again, and 3.3 ms more until the answer
+reaches the caller. About 13 ms of it is the filters' reset, which a clear did not have before
+the zones.
+
+**Why the trees timed out.** In Nav2 1.3.13 a service node of the tree waits for its answer in
+slices (`bt_service_node.hpp` lines 62-69 and 193-218): the navigator ticks the tree every 10 ms
+(`bt_loop_duration`), and in each tick the node looks for the answer for at most half of that,
+5 ms. At the tick when its timeout has passed, 20 ms by default (`default_server_timeout`), it
+fails without looking again. So it saw only an answer that came within about 15 ms, and 77 of
+the 88 local clears took longer. The costmap still cleared, but the tree counted the clear as
+failed, and the round went straight on to the turn: in stage S6b's runs 5 of 7 local clears of
+the trees timed out, none of 9 global ones. The fix is `server_timeout="100"` on the eight
+`ClearEntireCostmap` nodes of the two trees, more than three times the slowest clear measured
+(28.3 ms). The navigator's `default_server_timeout` stays 20 ms for its other service nodes.
+In the [goal inside the forklift area](#a-goal-inside-a-zone), driven again after the fix, none
+of its 11 clears timed out. In both of its clearing rounds the tree asked for the global clear
+20-21 ms after the local one, so it saw the local answer only at its tick at about 20 ms, just
+where the old timeout ran out.
+
+The guard adds one hop: in the drives after the fix, each limit reached `speed_limit` within
+1 ms of `speed_limit_raw` (the recording's sim-time clock counts whole milliseconds; median
+0.5 ms over the 64 messages).
 
 ### See it
 
@@ -759,8 +867,8 @@ The values of `config/nav2_params.yaml`, in the order asked:
 - behavior server: `20.0`, `['spin', 'wait']`
 - each costmap: `0.7`, `3.0`
 - route server: `['ReroutingService']`. Its default list also has `AdjustSpeedLimit`, which
-  would publish on `speed_limit` next to the SpeedFilter of the speed zones; H9 (d) counts one
-  publisher.
+  would publish on `speed_limit` next to `speed_limit_guard`, which passes on the speed zones'
+  limit; H9 (d) counts one publisher.
 - collision monitor: `0.2`, `0.5`, `True`, `1.0`, `cmd_vel_mux` (twist_mux's output since S5;
   `cmd_vel_smoothed`, the velocity smoother's, would bypass twist_mux and leave teleop unchecked)
 
@@ -840,7 +948,8 @@ nothing reaches the base. `use_sim_time` `False` in Gazebo means the timeouts ru
 clock.
 
 **H9. The zone filters and their masks** (stage S6b). Five parts: the filter info, the masks,
-the costmaps' filters, who talks on `speed_limit`, and what it says during a drive.
+the costmaps' filters, who talks on `speed_limit_raw` and `speed_limit`, and what they say
+during a drive.
 
 (a) The three filter info messages, from the info servers:
 
@@ -910,30 +1019,41 @@ filters: String values are: ['keepout_filter', 'speed_filter']
 keepout_filter.filter_info_topic: String value is: /keepout_local_filter_info
 keepout_filter.override_lethal_cost: Boolean value is: True
 speed_filter.filter_info_topic: String value is: /speed_filter_info
-speed_filter.speed_limit_topic: String value is: /robot1/speed_limit
+speed_filter.speed_limit_topic: String value is: /robot1/speed_limit_raw
 ```
 
 `String values are: []` for `filters` means the costmap runs without zones: its section in
 `config/nav2_params.yaml` lost its `filters` line. `Parameter not set` for a filter's key means
-that filter is not in the costmap's list. `speed_limit` without `/robot1/` would be relative to
-the costmap node, `/robot1/local_costmap/speed_limit`, where the controller does not listen.
+that filter is not in the costmap's list. `speed_limit_raw` without `/robot1/` would be relative
+to the costmap node, `/robot1/local_costmap/speed_limit_raw`, where the guard does not listen.
+`/robot1/speed_limit` would bypass the guard (stage S6c,
+[What a clear does to the speed limit](#what-a-clear-does-to-the-speed-limit)).
 
-(d) Who talks on `speed_limit`:
+(d) Who talks on `speed_limit_raw` and `speed_limit`, and the guard's clock:
 
 ```bash
+ros2 topic info -v /robot1/speed_limit_raw
 ros2 topic info -v /robot1/speed_limit
+P /robot1/speed_limit_guard use_sim_time filter_info_topic
 ```
 
-`Publisher count: 1`, the node `local_costmap` in the namespace `/robot1/local_costmap` (the
-SpeedFilter runs inside the local costmap), and `Subscription count: 1`, `controller_server` in
-`/robot1`, both `RELIABLE` and `VOLATILE`. A recorder, `ros2 topic echo` and RViz each add a
-subscription; a second publisher would be the route server's `AdjustSpeedLimit` (H5).
+`speed_limit_raw`: `Publisher count: 1`, the node `local_costmap` in the namespace
+`/robot1/local_costmap` (the SpeedFilter runs inside the local costmap), and
+`Subscription count: 1`, `speed_limit_guard` in `/robot1`. `speed_limit`: `Publisher count: 1`,
+`speed_limit_guard` in `/robot1`, and `Subscription count: 1`, `controller_server` in `/robot1`.
+All four `RELIABLE` and `VOLATILE`. Then `use_sim_time: Boolean value is: False` and
+`filter_info_topic: String value is: /speed_filter_info`. A recorder, `ros2 topic echo` and RViz
+each add a subscription. A second publisher on `speed_limit` would be the route server's
+`AdjustSpeedLimit` (H5), or a SpeedFilter that bypasses the guard; no subscriber on
+`speed_limit_raw`, a guard that is not running.
 
 (e) What it says during a drive: start `ros2 topic echo /robot1/speed_limit` before the robot
 moves, then drive through a slow zone, as in [See the zones](#see-the-zones). Each message has
 `percentage: false` and `speed_limit` 0.29999999329447746 or 0.4999999888241291 when the robot
 enters a zone's margin, and 0.0 (no limit) when it leaves. They are 30 and 50 times the float32
-multiplier of (a).
+multiplier of (a). The guard passes these on unchanged, so `speed_limit_raw` says the same, except
+after a clear of the local costmap, when it can say 30.0 or 50.0 for one update and
+`speed_limit` says 0.29999999329447746.
 
 Pasted exactly as written here on 2026-11-16, H1-H7 printed the values above in two runs, with
 every node active 11.4 s and 12.4 s after the launch. With a copy of `nav2_params.yaml` whose
@@ -952,7 +1072,9 @@ nothing; on the second launch the next H1, 5 s later, printed the 14 lines. On 2
 (stage S6b), on a fresh launch with the robot at its spawn and nothing else running, H1 printed
 the 20 lines at its first try, 17 s after the launch started, and H9 (a)-(d) printed the values
 above; the three hashes equal `masks --report`'s, whose 9 mask rules all pass. H9 (e) then ran
-with the drive of [See the zones](#see-the-zones) and printed the values listed there.
+with the drive of [See the zones](#see-the-zones) and printed the values listed there. Later the
+same day (stage S6c), on the launch of the S6c benchmark with the robot standing after its 20
+goals, H9 (c) and (d) printed the values above, the guard's included.
 
 ### Things that look wrong but are not
 
@@ -971,10 +1093,17 @@ with the drive of [See the zones](#see-the-zones) and printed the values listed 
   from /keepout_global_filter_mask topic. Updating old filter mask.` (or its own mask topic). The
   clear resets the filters, which subscribe again and receive the latched mask once more; they
   warn because they still hold the old one. The mask is the same.
+- After a clear of the local costmap with the robot in a speed zone, `speed_limit_guard` may warn
+  `speed_limit_raw sent 30 m/s, which is no zone limit (a clear of the local costmap resets the
+  SpeedFilter): passed on 0.3 m/s, the lowest zone limit` (or 50 m/s). The clear reset the
+  SpeedFilter for one update, and the controller got 0.3 m/s instead
+  ([What a clear does to the speed limit](#what-a-clear-does-to-the-speed-limit)). A warning
+  without a clear, or with another value, is worth a look.
 - `ros2 topic echo /robot1/speed_limit` prints nothing while the robot stands, even inside a
-  zone: the SpeedFilter publishes only when the limit changes, and a subscriber that joins later
-  does not get the last message. It prints 0.29999999329447746 and 0.4999999888241291 rather
-  than 0.3 and 0.5: the multiplier 0.01 travels as a float32 (H9 (a)).
+  zone: the SpeedFilter publishes only when the limit changes, the guard only when the filter
+  does, and a subscriber that joins later does not get the last message. It prints
+  0.29999999329447746 and 0.4999999888241291 rather than 0.3 and 0.5: the multiplier 0.01
+  travels as a float32 (H9 (a)).
 - `docking_server` warns `Dock database filepath nor dock parameters set`: there are no docks
   until Phase 5.
 - At the first goal `controller_server` warns `No goal checker was specified in parameter

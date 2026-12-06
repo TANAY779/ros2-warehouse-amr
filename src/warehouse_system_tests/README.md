@@ -410,7 +410,7 @@ What each sample holds:
 | EKF, robot_state_publisher, twist_mux | those nodes |
 | AMCL, map server, SLAM | `amcl`, `map_server`, their lifecycle managers, slam_toolbox, as plain processes |
 | RViz | `rviz2` |
-| Python tools | `drive_route`, the teleop window and the other Python programs of the project, `teleop_twist_keyboard` |
+| Python tools | `drive_route`, the teleop window, `speed_limit_guard` (with Nav2, since stage S6c) and the other Python programs of the project, `teleop_twist_keyboard` |
 | bag recorder | `ros2 bag record` |
 | ros2 launch | the launch process |
 | other ROS processes | anything else with `--ros-args` (controller spawners, `ros_gz_sim create`), other `ros2` commands, the ros2 daemon |
@@ -618,7 +618,7 @@ the robot at its spawn. It does this, in order:
 | `cmd_vel_nav`, `cmd_vel_smoothed`, `cmd_vel_mux`, `cmd_vel` | The velocity chain: command age, the monitor's delay and holds. `cmd_vel_mux` is twist_mux's output, the monitor's input (stage S5) |
 | `cmd_vel_teleop` | Teleop's commands, if someone drives by hand during the run |
 | `collision_monitor_state` | The monitor's state, published when it changes |
-| `speed_limit` | The speed zones' limit from the local costmap's SpeedFilter (stage S6b), sent when it changes |
+| `speed_limit` | The speed zones' limit as the controller gets it: from the local costmap's SpeedFilter (stage S6b) through `speed_limit_guard` (stage S6c), sent when it changes. The filter's own output, `speed_limit_raw`, is not recorded; the guard's warnings in `/rosout` show when it differed |
 | `plan` | Nav2's paths |
 | `tf`, `tf_static` | A replay of the run |
 | `navigate_to_pose/_action/status` | When each goal ran and how it ended, in the bag itself. It is a hidden topic (a name part starts with `_`), so the recorder gets `--include-hidden-topics`; with an explicit list that adds nothing else |
@@ -1033,7 +1033,8 @@ because the costmaps ran filters ([above](#evaluate_navigation)). Nothing was tu
 
 **Open points.** None of them failed a check, and each is the owner's decision: the first touches
 Phase 3a's tuned controller, which S6b may not change, and the other two are how Nav2 1.3.13's
-filters behave.
+filters behave. Stage S6c fixed the second and the third; the first is still open
+([below](#measured-after-the-clear-fixes-stage-s6c)).
 
 - **Turning back and forth at the goal (goals 2 and 7).** Each needed one progress-checker
   failure and 3 recoveries. Since the stall fix, only one goal of 1-20 had needed a recovery
@@ -1054,12 +1055,83 @@ filters behave.
   again and, until the info arrives, uses a base of 0 and a multiplier of 1, but keeps its old
   mask (`speed_filter.cpp`). On a cell of 30 that gives 30 x 1 + 0 = 30 m/s, which RPP takes as
   no limit. A robot driving at that moment could speed up for about 0.1 s inside the zone.
+  Fixed in stage S6c by `speed_limit_guard`.
 - **Local clears time out.** In the benchmark 3 of the 4 clears of the local costmap outlasted
   the 20 ms the tree waits (`default_server_timeout`), and 2 of 3 in the
   [forklift goal](../warehouse_navigation/README.md#a-goal-inside-a-zone) driven after it:
   resetting the filters creates subscriptions and a publisher again. The earlier stages' run logs hold 80 local clears and no
   timeout. The costmap still clears, but the tree counts the clear as failed: in goal 2 it went
-  straight on to a 1.57 rad turn.
+  straight on to a 1.57 rad turn. Fixed in stage S6c: each clear of the trees waits 100 ms.
+
+### Measured after the clear fixes (stage S6c)
+
+Stage S6c put `speed_limit_guard` between the SpeedFilter and the controller and gave the trees'
+costmap clears 100 ms instead of 20 ms; the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#what-a-clear-does-to-the-speed-limit)
+has the cause and the drives that measured both. Goals 1-20 once more on 2026-12-06, set up as in
+S6b, on a fresh launch, then `evaluate_navigation --allowed-failures 1`. Nothing else changed.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | Holds: in all, the longest | End error mean / max | Cores: Gazebo / `nav2_container` / `filter_container` / run | RTF (worst 10 s) |
+|---|---|---|---|---|---|---|---|
+| S6b | 20 of 20 | 616.3 s | 0.081 / 0.082 s | 0.7 s, 0.4 s | 0.055 / 0.119 m | 1.17 / 1.23 / 0.42 / 3.98 | 0.996 (0.966) |
+| S6c | 20 of 20 | 597.3 s | 0.082 / 0.082 s | 1.0 s, 0.3 s | 0.057 / 0.126 m | 1.16 / 1.22 / 0.42 / 3.94 | 0.999 (0.984) |
+
+`evaluate_navigation` printed `9 of 9 navigation checks pass`.
+
+- **Keep-out:** no pose put the robot's outline over a zone; the nearest was 0.79 m from the
+  packers' walkway, 1.03 m from dock 3's bar box. The centre stayed at least 0.43 m outside every
+  planning core (goal 12, at the packers' walkway). No `Pose is in keepout zone`.
+- **Speed:** the robot entered 6 of the 10 speed zones, 12 times in all, and in each the largest
+  command and the largest ground-truth speed were the cap, 0.30 or 0.50 m/s. `speed_limit`
+  carried 44 messages. No recovery ran, so no clear: the guard warned 0 times and the tree logged
+  no timeout. The guard's process (in the tools group, 3 processes against 2 in S6b) did not show
+  in the load: the group used 0.25 cores, as in S6b.
+- **Goals 2 and 7:** no recovery this time, 48.1 s and 24.0 s (S6b: 59.7 s and 30.5 s, 3
+  recoveries each). The back-and-forth did not come back, but its cause did not change; see the
+  open point below.
+
+**Open point: turning back and forth at the goal.** Still the owner's decision; S6c only
+measured it. From the bags of the three runs of goals 1-20 with the zones (S6b, S6b's check run
+and S6c), counted from the moment the ground-truth centre first came within 0.20 m of the goal:
+
+| Goal | Run | Speed at 0.20 m | Then until the goal ended | Turning in place | Turn reversals | Recoveries | End error |
+|---|---|---|---|---|---|---|---|
+| 2 | S6b | 0.32 m/s | 15.2 s | 13.8 s | 5 | 3 | 0.114 m |
+| 2 | S6b check | 0.55 m/s | 3.3 s | 2.9 s | 1 | 0 | 0.084 m |
+| 2 | S6c | 0.54 m/s | 3.2 s | 2.7 s | 1 | 0 | 0.085 m |
+| 7 | S6b | 0.07 m/s | 11.7 s | 9.2 s | 2 | 3 | 0.118 m |
+| 7 | S6b check | 0.08 m/s | 4.2 s | 2.9 s | 0 | 0 | 0.123 m |
+| 7 | S6c | 0.08 m/s | 5.5 s | 4.1 s | 1 | 0 | 0.119 m |
+
+In S5's run 2, before the zones, goal 2 took 3.1 s from there and goal 7 3.5 s, and goal 7 came in
+at 0.65 m/s and stopped 0.043 m away. So it happened in 1 of 3 runs. A fourth run, S6c's
+independent check, had it again at goal 7 (one recovery after "Failed to make progress", then
+the goal succeeded in 28.2 s), so it is 2 of 4 runs with the zones. Goal 7 ends in the staff
+crossing's margin and comes in at RPP's crawl under the 0.3 m/s limit in every run, stopping
+0.12 m from the goal by ground truth, where AMCL's estimate is within the goal checker's 0.10 m
+only just. Whether it then turns back and forth is chance. What Nav2 1.3.13 does there
+(`nav2_rotation_shim_controller.cpp`): once AMCL puts the robot within 0.10 m, the Rotation Shim
+turns it to the goal's heading (lines 173-200). Its position check holds once it has passed
+(`position_goal_checker.cpp` lines 61-83), but every new path, once a second, resets it and marks
+the path as new (`setPlan`, lines 393-399). If AMCL's estimate is just outside 0.10 m at that
+moment, the shim turns the robot back to face the path, whose direction now points at the goal
+behind it (lines 210-252); RPP creeps a few centimetres, and the turn to the heading starts
+again. After 10 s without 0.5 m of progress the progress checker fails the
+controller. Options, none tried:
+
+- (a) The shim's `rotate_to_heading_once: true`: a new path to the same goal no longer counts as
+  new (line 395), so the shim does not turn back to face it. Each new path still resets the
+  position check (line 398), and what RPP then does with a goal point behind the robot is
+  untested. It also changes how every replan on the way is followed, so it needs goals 1-20
+  again.
+- (b) A larger `xy_goal_tolerance`: the robot would stop sooner, further from the goal, which the
+  cameras of Phase 7 may not allow.
+- (c) A faster approach: RPP's `min_approach_linear_velocity` (0.05 m/s) or
+  `approach_velocity_scaling_dist` (0.6 m), so the robot does not crawl into the goal. Phase 3a's
+  tuned controller, so goals 1-50 again.
+- (d) A tree that stops replanning near the goal, so the shim's check is not reset there.
+- (e) Leave it: every goal still succeeded, goal 2 about 12 s and goal 7 about 7 s later than
+  in the runs without the back-and-forth.
 
 ## Safety scenarios
 

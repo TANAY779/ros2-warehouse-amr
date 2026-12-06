@@ -67,7 +67,10 @@
     base: 0.0                                 # default
     # Default 1.0. A mask value of 30 becomes 30 x 0.01 = 0.3 m/s; 0 means no limit. The message
     # carries it as a 32-bit float, so it reads back as 0.009999999776482582, and the limit the
-    # SpeedFilter publishes as 0.29999999329447746.
+    # SpeedFilter publishes as 0.29999999329447746. A clear of the local costmap resets the
+    # SpeedFilter to the defaults, base 0 and multiplier 1, until this message reaches it again,
+    # so for one update it can publish 30 m/s; speed_limit_guard keeps that from the controller
+    # (nav2_params.yaml, the local costmap's speed_filter).
     multiplier: 0.01
 
 # Configures and activates the six servers, then watches them through bonds. A manager of

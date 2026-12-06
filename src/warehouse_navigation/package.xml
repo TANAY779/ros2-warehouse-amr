@@ -42,6 +42,10 @@
   <exec_depend>nav2_velocity_smoother</exec_depend>
   <exec_depend>nav2_waypoint_follower</exec_depend>
   <exec_depend>opennav_docking</exec_depend>
+  <!-- scripts/speed_limit_guard, a Python node between the SpeedFilter and the controller -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

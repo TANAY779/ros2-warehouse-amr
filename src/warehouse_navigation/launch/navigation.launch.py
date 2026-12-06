@@ -32,6 +32,13 @@ cannot hold up another server's bond heartbeat (ROS 2 skill, lifecycle-component
 process for the thirteen nodes (AMCL, the ten servers, two lifecycle managers) also means one DDS
 participant instead of thirteen.
 
+Next to the container it starts speed_limit_guard (scripts/speed_limit_guard, stage S6c), a
+Python node between the local costmap's SpeedFilter (speed_limit_raw) and the controller server
+(speed_limit). A clear of the local costmap resets the SpeedFilter, which can then send its mask
+values as m/s (30 instead of 0.3) for one update; the guard passes on only the zones' own
+limits. It runs on the wall clock, and the launch ends if it stops: the controller would keep
+its last limit and hear no new one.
+
 Something must serve /map: map_server.launch.py, once for all robots (sim.launch.py starts it).
 
 The parameter file (params_file, default config/nav2_params.yaml) is processed before any node
@@ -57,6 +64,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import IncludeLaunchDescription
 from launch.actions import OpaqueFunction
+from launch.actions import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch.substitutions import PathJoinSubstitution
@@ -110,7 +118,7 @@ def processed_parameters(context, params_file, namespace):
 
 
 def launch_setup(context):
-    """Return the container and the two includes that load AMCL and Nav2 into it."""
+    """Return the container, the two includes that load AMCL and Nav2 into it, and the guard."""
     namespace = LaunchConfiguration('namespace').perform(context).strip('/')
     file_a, file_b = processed_parameters(
         context, LaunchConfiguration('params_file').perform(context), namespace)
@@ -142,6 +150,16 @@ def launch_setup(context):
                 'use_composition': 'True',
                 'container_name': CONTAINER,
             }.items()),
+        # The speed zones' limit: the SpeedFilter publishes on speed_limit_raw
+        # (config/nav2_params.yaml), the guard passes it on to speed_limit, the controller's
+        # topic. Its use_sim_time false overrides the including file's SetParameter: it copies
+        # each message's stamp and needs no /clock. A guard that stops would leave the
+        # controller on its last limit, so the whole launch ends with it.
+        Node(package='warehouse_navigation', executable='speed_limit_guard',
+             name='speed_limit_guard', parameters=[{'use_sim_time': False}],
+             on_exit=Shutdown(reason='speed_limit_guard stopped: the speed zones would no '
+                                     'longer reach the controller'),
+             output='screen'),
     ]
 
 

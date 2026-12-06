@@ -13,6 +13,14 @@
   FollowPath. When planning or following fails, the recoveries take turns: clear both
   costmaps, turn 90 degrees in place (Spin), wait 5 s (Wait). After 6 failed rounds the goal
   fails. A new goal ends a recovery (GoalUpdated).
+
+  Each clear waits up to 100 ms for the costmap's answer (server_timeout; the navigator's
+  default_server_timeout is 20 ms). Since the zones (stage S6b) a clear also resets the
+  costmap's filters, and measured in stage S6c it took 13-28 ms for the local costmap and
+  6-25 ms for the global one (88 clears each, median 17 and 9 ms). The tree looks for the
+  answer for 5 ms in each 10 ms tick, so an answer after about 15 ms was seen only at the
+  20 ms tick, which already counts as a timeout: the clear failed although the costmap
+  cleared, and the round skipped the global clear and went straight on to the turn.
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -25,7 +33,7 @@
             <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
             <Sequence>
               <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
-              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap" server_timeout="100"/>
             </Sequence>
           </RecoveryNode>
         </RateController>
@@ -33,7 +41,7 @@
           <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
           <Sequence>
             <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
-            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap" server_timeout="100"/>
           </Sequence>
         </RecoveryNode>
       </PipelineSequence>
@@ -46,8 +54,8 @@
           <GoalUpdated/>
           <RoundRobin name="RecoveryActions">
             <Sequence name="ClearingActions">
-              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap" server_timeout="100"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap" server_timeout="100"/>
             </Sequence>
             <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
             <Wait wait_duration="5.0"/>

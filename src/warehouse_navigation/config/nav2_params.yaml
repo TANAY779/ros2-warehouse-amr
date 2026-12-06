@@ -26,7 +26,9 @@
 #
 # The keep-out and speed zones (stage S6b) are costmap filters in both costmaps (below); their
 # masks and filter info come from the servers of config/costmap_filters.yaml, started once for
-# all robots by launch/costmap_filters.launch.py. Not in this file yet: the corner lidars (S7).
+# all robots by launch/costmap_filters.launch.py. The speed limit reaches the controller through
+# speed_limit_guard (stage S6c, launch/navigation.launch.py). Not in this file yet: the corner
+# lidars (S7).
 # twist_mux, between the velocity smoother and the collision monitor (S5), is configured in
 # warehouse_bringup's config/twist_mux.yaml.
 
@@ -65,9 +67,9 @@ controller_server:
     # the collision monitor, the docking server and the behavior server set it too.
     enable_stamped_cmd_vel: true
     odom_topic: odom                 # default, relative: /robot1/odom
-    # Default, relative: /robot1/speed_limit, where the local costmap's SpeedFilter publishes
-    # the speed zones' limit (below). Its only publisher: the route server's AdjustSpeedLimit
-    # is left out (route_server below).
+    # Default, relative: /robot1/speed_limit, where speed_limit_guard passes on the speed zones'
+    # limit from the local costmap's SpeedFilter (below; launch/navigation.launch.py). Its only
+    # publisher: the route server's AdjustSpeedLimit is left out (route_server below).
     speed_limit_topic: speed_limit
     failure_tolerance: 0.3           # s the controller may fail before the goal fails (default 0.0: at once); Nav2's sample
     progress_checker_plugins: ["progress_checker"]   # default
@@ -287,14 +289,19 @@ local_costmap:
       # The speed mask: in each speed zone, grown by the distance to brake to its limit, the
       # limit x 100. The filter reads the cell under the robot's centre at each update (10 Hz)
       # and publishes on a change: limit = 0.01 x the cell's value (speed_info_server), or 0.0
-      # for no limit. The controller server reads it and caps Regulated Pure Pursuit's speed.
+      # for no limit. speed_limit_guard passes it on to the controller server, which caps
+      # Regulated Pure Pursuit's speed with it.
       speed_filter:
         plugin: "nav2_costmap_2d::SpeedFilter"
         enabled: true
         filter_info_topic: /speed_filter_info
-        # Default speed_limit, relative to the costmap node: /robot1/local_costmap/speed_limit,
-        # which the controller server does not read. Absolute, to the controller's topic.
-        speed_limit_topic: <robot_namespace>/speed_limit
+        # Default speed_limit, relative to the costmap node: /robot1/local_costmap/speed_limit.
+        # Absolute, and not the controller's own speed_limit: a clear of this costmap resets
+        # the filter to base 0 and multiplier 1 until its info arrives again, and for one
+        # update it can publish its mask value as m/s, 30 instead of 0.3 (measured in stage
+        # S6c: 22 of 88 clears inside a zone, 0.09-0.10 s each). speed_limit_guard reads this
+        # topic and passes on to speed_limit only the zones' own limits (README, zones).
+        speed_limit_topic: <robot_namespace>/speed_limit_raw
 
 # Limits speed and acceleration between the controller (cmd_vel_nav) and twist_mux
 # (cmd_vel_smoothed), which passes Nav2's commands on to the collision monitor unless teleop
@@ -474,8 +481,9 @@ route_server:
   ros__parameters:
     base_frame: base_footprint       # default base_link
     # Default AdjustSpeedLimit and ReroutingService. AdjustSpeedLimit would publish on
-    # speed_limit too, next to the speed zones' SpeedFilter, and the two would overwrite each
-    # other's limit. A list other than the default needs each operation's plugin.
+    # speed_limit too, next to speed_limit_guard, which passes on the speed zones' limit, and
+    # the two would overwrite each other's limit. A list other than the default needs each
+    # operation's plugin.
     operations: ["ReroutingService"]
     ReroutingService:
       plugin: "nav2_route::ReroutingService"

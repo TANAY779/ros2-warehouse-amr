@@ -37,7 +37,7 @@ launch, with the robot at its spawn) it does this, in order:
    robot's namespace and /rosout, plus the navigate_to_pose action's status, a hidden topic
    (``--include-hidden-topics``), so that the bag itself holds when each goal ran and how it
    ended. Topics without a publisher yet (cmd_vel_teleop until someone drives by hand,
-   speed_limit without the zone filters of stage S6b) stay in the list: the recorder subscribes
+   speed_limit and speed_limit_raw without the zone filters) stay in the list: the recorder subscribes
    once they appear. It waits until the recorder has subscribed to every listed topic that has
    a publisher, then DISCOVERY_SETTLE seconds more.
 4. **Starts measure_load** (``--duration 0 --out DIR``), which samples CPU, memory and
@@ -128,7 +128,7 @@ TIMEOUT_PER_METRE = 4.0          # s per metre of straight distance
 
 # The recording rules (plan section 3.6): topics relative to the robot's namespace.
 RECORDED = ('ground_truth/odom', 'odom', 'odom/wheel', 'amcl_pose', 'cmd_vel', 'cmd_vel_nav',
-            'cmd_vel_smoothed', 'cmd_vel_mux', 'cmd_vel_teleop', 'speed_limit',
+            'cmd_vel_smoothed', 'cmd_vel_mux', 'cmd_vel_teleop', 'speed_limit', 'speed_limit_raw',
             'collision_monitor_state', 'plan', 'tf', 'tf_static')
 ACTION_STATUS = 'navigate_to_pose/_action/status'   # hidden: needs --include-hidden-topics
 ROSOUT = '/rosout'

@@ -13,4 +13,11 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+# speed_limit_guard passes the speed zones' limit from the local costmap's SpeedFilter on to the
+# controller server, and never a value that is no zone's limit; navigation.launch.py starts it.
+install(PROGRAMS
+  scripts/speed_limit_guard
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 ament_package()
