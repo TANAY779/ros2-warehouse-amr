@@ -727,13 +727,14 @@ class RouteDriver(Node):
         The receiver is diff_drive_controller on cmd_vel and twist_mux on cmd_vel_teleop
         (RECEIVERS); on another topic, any subscription. DDS delivers a message only between a
         publisher and a subscription that discovery has matched, a fraction of a second after
-        the publisher is created, and it matches the two ends separately. Until the
-        subscription's end knows the publisher, it drops what arrives; the commands are
-        reliable, so the publisher sends the dropped commands again later, but by then they are
-        older than cmd_vel_timeout and the controller ignores them. In one mapping run the first
-        four commands reached the controller and a bag recorder 0.3 to 0.9 s late, all at the
-        same moment, as such a resend does, and the robot started late, behind the driver's
-        speed ramps.
+        the publisher is created, and it matches the two ends separately. Both receivers
+        subscribe best effort (the system default QoS, which Fast DDS makes best effort for a
+        subscription), so DDS does not send them a lost command again, although this publisher
+        is reliable. In one mapping run the first four commands reached the controller 0.33 to
+        0.89 s late, while its end did not yet know the new publisher; by then they were older
+        than cmd_vel_timeout, the controller ignored them, and the robot started late, behind
+        the driver's speed ramps. What held those four back is not known (Phase 2 report,
+        problem 7, as corrected in Phase 3a).
 
         The publisher's end can be checked: get_subscription_count() counts the subscriptions
         it is matched with. One is not enough proof, because a bag recorder may subscribe to

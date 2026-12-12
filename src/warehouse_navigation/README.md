@@ -713,7 +713,9 @@ subscribes to its info topic, then to the mask topic the info names.
   like `/map`: a costmap that starts later, or clears and subscribes again, still receives the
   info and the mask once. The filter subscribes to the mask topic exactly as the info names it,
   so every name is absolute. A relative `filter_info_topic` would resolve under the costmap node
-  (`/robot1/global_costmap/...`), where nothing publishes, and the filter would wait silently.
+  (`/robot1/global_costmap/...`), where nothing publishes. The costmap would then run without the
+  zones, and the only sign would be the warning `KeepoutFilter: Filter mask was not received`
+  (at most every 2 s) instead of a `Received filter mask from ... topic` line in the launch log.
 - **Filters come after every layer.** The costmap runs its filters after its layers
   (`layered_costmap.cpp`), so inflation never sees the keep-out cells and never grows them. The
   planning mask's ramp is the zones' own inflation: Smac's `cost_travel_multiplier` makes paths
@@ -841,6 +843,33 @@ S6c benchmark, from (25.03, 10.20): `FAILED` with 208 `NO_VALID_PATH` and exit c
 `navigate` counted 15 recoveries: 9 clears of the global costmap, 2 of the local one, 2 turns and
 2 waits. The robot again only turned in place, its ground truth at (25.030, 10.203) throughout,
 the outline 0.80 m from the forklift area.
+
+#### Change a zone
+
+A zone lives in `warehouse_layout`'s `config/layout.yaml`, never in the masks: `generate` writes
+them, and the six files in `masks/` are not edited by hand. To move, add or remove a zone, or to
+change a speed zone's limit:
+
+1. Edit `src/warehouse_layout/config/layout.yaml` (its `zones:`), run
+   `ros2 run warehouse_layout preview --out /tmp/layout.png` and look at the picture.
+2. Run `ros2 run warehouse_layout generate`, then `ros2 run warehouse_layout masks --report`. Its
+   nine rules include the nesting, the goal poses (each centre outside every core, each goal
+   circle clear of the controller mask) and one free region that holds every goal pose, so a
+   registry pose that a new zone swallows fails here, before any launch.
+3. Build again (`colcon build --symlink-install`), start Nav2 and run
+   [H9](#checking-nav2-by-hand): its three hashes must equal the report's new `cells sha256` lines.
+4. Drive past the zone ([See the zones](#see-the-zones)), and judge a run with `nav_benchmark` and
+   `evaluate_navigation`, which take the zones from the installed `layout.yaml`. The frozen goal
+   set is not drawn again: a goal of it that a new zone covers fails.
+5. Commit `layout.yaml` together with every file `generate` wrote.
+
+The [Phase 3b report](../../docs/phase-reports/phase-03b-zones-and-safety.md#exercise-2-change-a-zone)
+makes one such change in a copy of the sources: the staff crossing at 0.5 m/s instead of 0.3.
+
+A robot whose centre ends up inside a core, for example after teleop, gets `START_OCCUPIED`
+(error 205) from the planner for every goal, because `override_lethal_cost` is off on the
+planning mask ([above](#keep-out-and-speed-zones)). Drive it out by hand, slowly, until its centre
+is outside the core, then send the goal again.
 
 #### What a clear does to the speed limit
 
@@ -1440,6 +1469,11 @@ margin; and 0.5 at (11.89, 10.26), into aisle 4's north segment, where the drive
   SpeedFilter for one update, and the controller got 0.3 m/s instead
   ([What a clear does to the speed limit](#what-a-clear-does-to-the-speed-limit)). A warning
   without a clear, or with another value, is worth a look.
+- After teleop has driven the robot's centre onto a lethal cell of the controller mask (a zone
+  grown by 0.10 m), the local costmap logs `KeepoutFilter: Pose is in keepout zone, reducing cost
+  override to navigate out.`: `override_lethal_cost` lowers the zone's cost so that RPP can drive
+  the robot out ([Keep-out and speed zones](#keep-out-and-speed-zones)). Nav2 on its own never
+  drove there: `evaluate_navigation` counted 0 in every run with the zones.
 - `ros2 topic echo /robot1/speed_limit` prints nothing while the robot stands, even inside a
   zone: the SpeedFilter publishes only when the limit changes, the guard only when the filter
   does, and a subscriber that joins later does not get the last message. It prints

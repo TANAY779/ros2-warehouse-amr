@@ -8,8 +8,9 @@ finished phase, written to teach, see [phase-reports/](phase-reports/).
 **Where to read more:** the learning reports in [phase-reports/](phase-reports/) (start with
 [Phase 0](phase-reports/phase-00-foundation.md), then
 [Phase 1](phase-reports/phase-01-robot-description.md),
-[Phase 2](phase-reports/phase-02-warehouse-world.md) and
-[Phase 3a](phase-reports/phase-03a-nav2-navigation.md)); the phased plan with architecture and
+[Phase 2](phase-reports/phase-02-warehouse-world.md),
+[Phase 3a](phase-reports/phase-03a-nav2-navigation.md) and
+[Phase 3b](phase-reports/phase-03b-zones-and-safety.md)); the phased plan with architecture and
 acceptance criteria in [PROJECT_PLAN.md](PROJECT_PLAN.md); the decision records in
 [decisions/](decisions/). New to terms such as rosdep, colcon, ruleset or ADR? See
 the [glossary in the Phase 0 report](phase-reports/phase-00-foundation.md#glossary); for URDF,
@@ -18,13 +19,15 @@ TF, ros2_control, QoS or sim time, the
 AMCL, occupancy grids, lifecycle managers or rosbag2, the
 [glossary in the Phase 2 report](phase-reports/phase-02-warehouse-world.md#glossary); for Nav2,
 costmaps, behaviour trees, twist_mux or the held command age, the
-[glossary in the Phase 3a report](phase-reports/phase-03a-nav2-navigation.md#glossary).
+[glossary in the Phase 3a report](phase-reports/phase-03a-nav2-navigation.md#glossary); for
+costmap filters, masks, safety fields, stopping length or nuisance stops, the
+[glossary in the Phase 3b report](phase-reports/phase-03b-zones-and-safety.md#glossary).
 
 ## At a glance
 
 - **Current phase (as of 2026-12-12):** Phase 3a (Nav2 navigation) is **done** (tag `phase-3a`),
-  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its first eight
-  stages are done, and its acceptance is met. S6a: `generate` now also writes the three masks of
+  and Phase 3b (warehouse rules, safety and robot revision C) is **in progress**: its stages S6a
+  to S10 are done, and its acceptance is met. S6a: `generate` now also writes the three masks of
   Nav2's costmap filters from the layout's zones, and the new `masks` command checks them against
   nine rules, all of which pass (log, 2026-12-06, stage S6a). S6b: Nav2 loads the masks. A keep-out
   filter in each costmap keeps the planner's paths and the controller out of the six keep-out zones,
@@ -72,8 +75,11 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   all nuisance stops. AMCL stayed within 0.084 m. On one launch the new `safety_scenarios --all`
   passed all five safety cases, 207 of 207 checks, the checks by hand H1-H10 printed their stated
   values, and `map_timelapse --nav`, which now draws the zones, made the Phase 3b GIF (log,
-  2026-12-12, stage S9). Next is S10: Phase 3b's documents (ADR-010 and the learning report),
-  then S11, the review, the demo and the tag.
+  2026-12-12, stage S9). S10: Phase 3b's documents are written, the
+  [learning report](phase-reports/phase-03b-zones-and-safety.md) and
+  [ADR-010](decisions/ADR-010-enforce-zones-with-costmap-filters-and-stop-with-speed-banded-fields.md),
+  and the plan's §5 now holds Phase 3b as built, with what moves to Phase 4 (log, 2026-12-12,
+  stage S10). Next is S11: the review, the demo and the tag `phase-3b`.
   Phase 3a's eight build stages, S0-S5: S0, the leftovers of the Phase 2 review; S1, measuring the
   laptop (`measure_load`, Gazebo without its window, the physics step as a launch argument, and
   odometry checks from a bag); S2a, Nav2 in the robot scope (`navigation:=true`: Nav2 and
@@ -123,33 +129,39 @@ costmaps, behaviour trees, twist_mux or the held command age, the
   Phase 1 demo GIF (recorded by the maintainer, Phase 1 report exercise 7) and the owner's own
   teleop map (Phase 2 report exercise 6).
 - **Last updated:** 2026-12-12
-- **What runs today** (on `main`): our own robot (revision B, safety yellow and charcoal) drives by
-  keyboard (the teleop window) through ros2_control, in an empty Gazebo world or in the generated
-  30 x 20 m warehouse (`world:=warehouse`), inside the `/robot1` namespace, with a 360° lidar puck
-  on its deck, an IMU and EKF odometry in RViz. The same launch file runs it on mock hardware
-  without a simulator. In the warehouse it maps with slam_toolbox (`localization:=slam`), localizes
-  on the saved map with AMCL (`localization:=amcl`), and with `navigation:=true` Nav2 drives it to
-  a goal pose sent from the command line or RViz, whose navigation view shows the costmaps, the
-  path and the active safety field, or to a named location of the location registry with `ros2 run
-  warehouse_ops navigate`; teleop overrides Nav2 through `twist_mux`, checked by the same safety
-  fields, at 0.3 m/s at most while Nav2 runs; command-line tools check a map against the layout,
-  drive scripted routes, measure localization and odometry against Gazebo's ground truth from a
-  bag, measure what a run costs the laptop and how fast Gazebo runs, drive a frozen set of goal
-  poses with Nav2 and judge the run from its bag, and override a goal by teleop and judge the stop
-  and the hand-back to Nav2. The layout also gives the keep-out and speed masks of Nav2's costmap
-  filters, checked by `masks`; with `navigation:=true` Nav2 plans round the keep-out zones and
-  slows down to 0.3 or 0.5 m/s in the speed zones. Gazebo runs with or without its
-  window, and with a 1, 2 or 5 ms
-  physics step for one launch. Measured in Gazebo: sensor rates 10 / 100 / 50 Hz, 0 scanner
-  self-hits, wheel odometry within 0.01 % of ground truth over 10 m, EKF within 0.09-0.42 %; the
-  saved map lies within 0.043 m and 0.015° of the layout; AMCL stays within 0.092 m of ground truth
-  over a 7-minute, 175 m drive, and within 0.090-0.0997 m over the 50 goals of two acceptance
-  runs, where a third crossed 0.10 m once (0.104 m, 1 of 2825 poses), and within 0.084 m over
-  the 50 goals of Phase 3b's acceptance run (stage S9);
-  the IMU noise is within 3 % of `robot.yaml`; Nav2 reaches a goal
-  8.3 m away in under 10 s and stops within 0.07 m of it by ground truth, and reaches all 50
-  goals of the frozen set (three runs), 0.06 m from them on average, with no stop by the
-  collision monitor over 0.6 s.
+- **What runs today** (on `main`): our own robot (revision C, safety yellow and charcoal) drives by
+  keyboard (the teleop window) through ros2_control, in an empty Gazebo world or in the generated 30
+  x 20 m warehouse (`world:=warehouse`), inside the `/robot1` namespace, with a 360° lidar puck on
+  its deck, two low corner lidars, an IMU and EKF odometry in RViz. The same launch file runs it on
+  mock hardware without a simulator. In the warehouse it maps with slam_toolbox
+  (`localization:=slam`), localizes on the saved map with AMCL (`localization:=amcl`), and with
+  `navigation:=true` Nav2 drives it to a goal pose sent from the command line or RViz, whose
+  navigation view shows the costmaps, the path and the active safety field, or to a named location
+  of the location registry with `ros2 run warehouse_ops navigate`; teleop overrides Nav2 through
+  `twist_mux`, checked by the same safety fields, at 0.3 m/s at most while Nav2 runs; command-line
+  tools check a map against the layout, drive scripted routes, measure localization and odometry
+  against Gazebo's ground truth from a bag, measure what a run costs the laptop and how fast Gazebo
+  runs, drive a frozen set of goal poses with Nav2 and judge the run from its bag, and override a
+  goal by teleop and judge the stop and the hand-back to Nav2. The layout also gives the keep-out
+  and speed masks of Nav2's costmap filters, checked by `masks`; with `navigation:=true` Nav2 plans
+  round the keep-out zones and slows down to 0.3 or 0.5 m/s in the speed zones, and
+  `speed_limit_guard` passes on only the zones' limits. The collision monitor reads all three
+  lidars, and its six safety fields, sized for a 0.25 s reaction, grow with the command;
+  `safety_scenarios` makes posts and boxes round the robot in Gazebo and judges each case from its
+  own bag (every case on one launch with `--all`), and `evaluate_navigation` explains each STOP as
+  needed or a nuisance. Gazebo runs with or without its window, and with a 1, 2 or 5 ms physics step
+  for one launch. Measured in Gazebo: sensor rates 10 / 100 / 50 Hz, 0 scanner self-hits, wheel
+  odometry within 0.01 % of ground truth over 10 m, EKF within 0.09-0.42 %; the saved map lies
+  within 0.043 m and 0.015° of the layout; AMCL stays within 0.092 m of ground truth over a
+  7-minute, 175 m drive, and within 0.090-0.0997 m over the 50 goals of two acceptance runs, where a
+  third crossed 0.10 m once (0.104 m, 1 of 2825 poses), and within 0.084 m over the 50 goals of
+  Phase 3b's acceptance run (stage S9); the IMU noise is within 3 % of `robot.yaml`; Nav2 reaches a
+  goal 8.3 m away in under 10 s and stops within 0.07 m of it by ground truth, and reaches all 50
+  goals of the frozen set (three runs), 0.06 m from them on average, with no stop by the collision
+  monitor over 0.6 s; with the zones, the corner lidars and the safety fields it reaches all 50
+  again (stage S9) without entering a keep-out zone or going over a speed cap, and a box that
+  appears just inside the safety field stops the robot 71-141 ms later (limit 0.25 s), without
+  contact.
 - **How changes are checked (since 2026-11-07):** there are no automated tests, lint checks or
   CI, and every commit goes straight to `main`, without branches or pull requests
   ([ADR-008](decisions/ADR-008-develop-on-main-without-automated-tests.md)). A change is checked by
@@ -163,7 +175,7 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 | M1 Core AMR (`v1.0.0`) | 1 | Robot description, ros2_control drive, lidar + IMU, EKF, first drive in Gazebo | **done**, merged 2026-11-05 ([report](phase-reports/phase-01-robot-description.md)); tag `phase-1` on 14cb789, the merge of pull request #2; demo GIF pending |
 | | 2 | Warehouse world generated from a layout file, mapping, localization | **done** 2026-11-08 ([report](phase-reports/phase-02-warehouse-world.md)); tag `phase-2` on 7da18a4 |
 | | 3a | Nav2 navigation: Nav2 per robot, a command line for named locations, a navigation benchmark, the physics step, teleop and Nav2 through `twist_mux` with a manual mode | **done** (2026-11-13 to 2026-12-06, tag `phase-3a`): stages S0-S5 (with the stall fix between S3b and S4), the acceptance runs (3a-runs, acceptance met), the documents (3a-docs: [report](phase-reports/phase-03a-nav2-navigation.md), ADR-009) and the review, build and demo (3a-close) |
-| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks; S6b, the costmap filters; S6c, the fixes for the costmap clears; S7, robot revision C (the corner lidars) and test bodies; S8a, the safety fields and turning in place (all 2026-12-06); S8b, stopping and dropped boxes; S8c, a trial split of `fast` by turn rate, measured and taken back, with no config change; and S9, the acceptance runs, acceptance met, and the GIF (all three 2026-12-12); all done; next S10, the documents, and S11, the review, demo and tag |
+| | 3b | Warehouse rules, safety and robot revision C: keep-out and speed zones, safety fields, two low corner lidars | **in progress**: S6a, the keep-out and speed masks; S6b, the costmap filters; S6c, the fixes for the costmap clears; S7, robot revision C (the corner lidars) and test bodies; S8a, the safety fields and turning in place (all 2026-12-06); S8b, stopping and dropped boxes; S8c, a trial split of `fast` by turn rate, measured and taken back, with no config change; and S9, the acceptance runs, acceptance met, and the GIF (all three 2026-12-12); S10, the documents ([report](phase-reports/phase-03b-zones-and-safety.md), ADR-010, 2026-12-12); all done; next S11, the review, demo and tag |
 | | 4a | Interfaces + behaviour-tree task executor | planned |
 | | 4b | Order manager, order generator, KPIs | planned |
 | | 4c | Operator dashboard v1 (Flask): overview, orders, live map, live updates | planned |
@@ -179,8 +191,9 @@ costmaps, behaviour trees, twist_mux or the held command age, the
 | Stretch | 13 | Mobile manipulation | stretch |
 
 This table follows [PROJECT_PLAN.md](PROJECT_PLAN.md) (version 2), which holds each phase's
-scope and acceptance criteria; since 2026-11-29 its §5 describes Phase 3 as two parts, Phase 3a
-(as built, with its measured numbers) and Phase 3b (as planned).
+scope and acceptance criteria; since 2026-11-29 its §5 describes Phase 3 as two parts, and since
+2026-12-12 both as built, with their measured numbers: Phase 3a, and Phase 3b, whose deferred
+items (the tote and what needs it) moved to Phase 4a.
 
 ## Features
 
@@ -593,7 +606,11 @@ has a `wh_shell` function for that).
   the clears' `server_timeout` in `behavior_trees/`). The README's
   [Keep-out and speed zones](../src/warehouse_navigation/README.md#keep-out-and-speed-zones)
   section explains the masks, the servers, the filters and the measured drives.
-  `evaluate_navigation` judges the zones in every run whose costmaps ran filters.
+  `evaluate_navigation` judges the zones in every run whose costmaps ran filters. The
+  [Phase 3b report](phase-reports/phase-03b-zones-and-safety.md) teaches how the filters, the
+  masks and the speed limit work, with exercises, and
+  [ADR-010](decisions/ADR-010-enforce-zones-with-costmap-filters-and-stop-with-speed-banded-fields.md)
+  records why they were built this way.
 
 ### Navigation command line (`warehouse_ops`, since 2026-11-16)
 
@@ -944,7 +961,7 @@ has a `wh_shell` function for that).
   changed decision gets a new ADR that supersedes the old one.
 - **How to use it:** copy `docs/decisions/ADR-000-template.md` to the next number and add a
   row to the index.
-- **Where it lives:** [docs/decisions/](decisions/) (ADR-001 to ADR-009 so far).
+- **Where it lives:** [docs/decisions/](decisions/) (ADR-001 to ADR-010 so far).
 
 ### Contribution workflow and conventions
 
@@ -1063,6 +1080,7 @@ values: **adopted** (in effect), **done** (a one-off action that is complete), *
 | 2026-12-12 | Stage S8b, stopping and dropped boxes (plan §3.4, P3-D29). `safety_scenarios` gains two cases. `stopping`: the robot at x 16, y 6, a box 0.40 × 0.40 m, 1.70 m (tall) or 0.20 m (low) high, set ahead of it or behind it through `gz_world.box_sdf` (static, visual only, parked under the floor between cases); teleop drives at it at 0.3, 0.5 and 1.0 m/s ahead and 0.3 m/s back, from far enough to reach a steady speed, until the robot stands; two runs each, 16 cases. `dropped_box`: during a Nav2 goal, at 1.0 m/s on the open floor (y 6.0, band `fast`) and 0.5 m/s up aisle 4 (`aisle`), once the robot drives straight in that band, the box appears 0.02 m inside the active field, or 1.0 m beyond it. Each case records its own MCAP bag and is judged from it by ground truth: the box's entry into the active field (the band of the newest command on `cmd_vel_mux`; a separating-axis test, bisected to 0.1 ms), the first zero on `cmd_vel`, the monitor's own delay (matched by stamp), the stop and the gaps (the boxes have no collision, so contact is computed); one line per case and a summary table. `nav_benchmark --with-scans` records every lidar of `robot.yaml`, and `evaluate_navigation` explains each STOP: when, where, the command and its band, per lidar the points inside the field and the solid they lie on, and whether any lay within the command's own need (a needed stop) or none (a nuisance stop). `bags.read` takes a time window; `safety_fields.parse_bands` is public. No field, EKF value or tuned value changed | Plan S8b's acceptance, measured headless at 1 ms under the performance profile, one launch for `turn_in_place` (65 of 65 again, after its code moved into shared parts), `stopping` and `dropped_box`, RTF 0.997 (0.973 over the worst 10 s). `stopping`: 65 of 65 checks, 16 of 16 cases. The first zero on `cmd_vel` came -25 to +54 ms after the box entered the field, before it in 11 cases: with the lidars' 1 cm noise, the four nearest of the box's 60-240 points lie 1-2 cm in front of its face. The monitor's delay for that command 10-31 ms; over all 942 commands, medians 11-21 ms per case and at most 32 ms. Stops of 0.02-0.03, 0.07-0.09 and 0.32-0.38 m from 0.3, 0.5 and 1.0 m/s (the base's braking alone 0.030, 0.083 and 0.333 m), gaps at standstill 0.196-0.356 m, no contact. `dropped_box` (`--runs 2`): 57 of 57, 16 of 16; each box landed within 2 mm of its place. Inside the field: the first zero 67-142 ms after the box appeared (38-101 ms until a scan showed it, up to 49 ms until the next command, then the monitor's 11-31 ms), stops 0.40-0.48 m from 1.0 m/s and 0.14-0.15 m from 0.5, gaps 0.158-0.257 m; the least gap, 0.098-0.167 m, smaller in six cases because Nav2 then turned the robot in place by 7-37 degrees and a corner swings 0.08 m further out than the front. Beyond it: no contact (least gap 0.246 m); Nav2 slowed for the box first, drove round it on the open floor (3 of 4 goals succeeded) and stood before it in aisle 4 until the tool cancelled after 15 s. No reaction came near 0.25 s, so P3-D29's EKF fallback was not needed. Goals 1-20 with the scans: 20 of 20, 9 of 9 checks, 3 STOPs. Goals 21-40: a first run was void (a web browser took up to 10.6 cores and 3 GB; RTF 0.260 over 2 s, a STOP for a late scan) and was stopped and run again once: 20 of 20, 9 of 9, 1 STOP, RTF 0.981 (0.826 over the worst 10 s, other work again; counted, as S8a's repeat was); its 3 progress-checker failures were the accepted goal-end turning (goals 26 and 31). All 8 STOPs recorded with scans (S7's 4 and these 4) are nuisance stops of band `fast` (0.52-0.85 m/s): every point 0.95-1.00 m ahead, on a wall, a pilaster or an end guard, none within the command's own need (0.61-0.83 m ahead). Checked offline, a band for 0.50-0.75 m/s (its field 0.81 m ahead) would have removed 6 of them, the plan's \|ω\| ≤ 0.2 split (0.97 m ahead, 0.34 m aside) 7. Plan §3.4 makes such a split the tuning step only if these stops cost goals; they cost none, so the fields stay. Open for the owner: accept them, as now, or one of the options in the `warehouse_navigation` README. Bags 0.54 GB; with the three lidars a benchmark bag grows 17.9 MB a minute, 9.2 without | done | [warehouse_system_tests](../src/warehouse_system_tests/README.md#safety-scenarios), [measured](../src/warehouse_system_tests/README.md#measured-with-the-stops-explained-stage-s8b), [warehouse_navigation](../src/warehouse_navigation/README.md#the-safety-fields) |
 | 2026-12-12 | Stage S8c, option (c) against the short STOPs, tried and taken back. The owner asked for the best option, and (c), plan §3.4's split of `fast` by turn rate, was tried: a seventh band, `straight`, for 0.50-1.00 m/s at \|ω\| ≤ 0.2 rad/s, after `aisle` and before `fast`, its points [[0.97, 0.34], [0.97, -0.34], [-0.37, -0.34], [-0.37, 0.34]] (need from `safety_fields`: front 0.965, rear -0.369, sides 0.332 m; spare 0.005, 0.001, 0.008 m). It was safe, but it did not reduce the stops, so the fields went back to S8b's six bands: option (a), accept the short stops. No config or code change remains; the trial is kept as a record in the `warehouse_navigation` and `warehouse_system_tests` READMEs | Safe, on fresh launches: `stopping` 16 of 16 (the 1.0 m/s drives in `straight`: the first zero 10-54 ms after the box entered the field, gaps 0.257-0.306 m), `dropped_box --runs 2` 16 of 16 (inside cases 35-155 ms, least gap 0.102 m, no contact), `turn_in_place` 16 of 16, `coverage` 16 of 16, a turning check 14 of 14, and 6884 fields in the scenario bags with 0 mismatches; a second check on its own launch gave the same (1.0 m/s: -7 to +55 ms, gaps 0.256-0.326 m; least gap 0.100 m). But the STOPs stayed, all nuisance stops: 4 and 3 in two runs of goals 1-20 (3-5 in each of the ten runs from S7 to S8b) and 4 in the second check's run; 0 in one run of goals 21-40 (1 before), and one run proves nothing. Goals 12, 16 and 19 lie 0.56-0.89 m from a wall or pilaster, and Nav2 drives straight at it at 0.55-0.85 m/s. Any band that serves 1.0 m/s must reach at least 0.32 + 0.25 + 0.333 + 0.05 = 0.953 m ahead, turning or not, so a field 0.03 m shorter only delays the same stop. Goal 14's STOPs come while turning (-0.40 rad/s), in `fast`, which the split does not touch. S8b's offline estimate (7 of 8 removed) counted the points only at the pose where `fast` had stopped the robot, not along the robot's continued approach; any future estimate must replay that approach. Plan §3.4 adds a split only when it fixes something, and this one fixed nothing measurable; one band fewer is simpler to explain, check and keep in step. Not tried, for Phase 4: (b) a band for 0.50-0.75 m/s reaching 0.81 m (goals 12 and 19, not 16); (d) a slower approach to goals near walls (RPP or velocity smoother changes, frozen in Phase 3b) | done; (a) **adopted** | [warehouse_navigation](../src/warehouse_navigation/README.md#option-c-tried-and-measured-stage-s8c), [measured](../src/warehouse_system_tests/README.md#trial-a-straight-band-stage-s8c) |
 | 2026-12-12 | Stage S9, Phase 3b's acceptance runs and its GIF, with two tool additions and no behaviour change. `safety_scenarios --all` runs every case on one launch: `coverage`, `turn_in_place`, `stopping`, `dropped_box`, then `mux_override`, which drives away; Nav2 brings the robot back to its start pose between cases, and a summary table ends the run. `map_timelapse --nav` draws the layout's six keep-out zones in red and ten speed zones in amber under the trail, as their true polygons (`--no-zones` for runs before S6b). Then the measured runs, each on a fresh launch (headless, 1 ms, the performance profile, on mains, no other simulation). `nav_benchmark --goals 50 --with-scans` at the spawn: 50 of 50 goals and 9 of 9 checks; no keepout entry (nearest 0.61 m, the forklift area); 9 of 10 speed zones entered, 35 times, none over its cap; held command age p99.9 0.082 s, max 0.086 s; no base timeout while moving; RTF 0.998 (0.946 over the worst 10 s); 4.43 cores. 6 STOPs of 0.04-0.40 s in band `fast`, at goals 12, 14, 16, 19, 40 and 43, all nuisance stops (every point 0.95-1.00 m ahead, on walls, a pilaster and two rack end guards, none within the command's need); 2 progress failures, the accepted goal-end turning (goals 26 and 37). AMCL (information): 0.027 m mean, 0.053 m P95, 0.084 m max (goal 10), no pose at 0.10 m (Phase 3a: 0.090-0.104 m). `safety_scenarios --all --runs 2` at x 16, y 6, unloaded: 5 of 5 cases, 207 of 207 checks in 21 min 47 s (`turn_in_place` STOPs 11-22 ms after the first command; `stopping` reactions -48 to +54 ms, gaps from 0.202 m; `dropped_box` inside reactions 71-141 ms, least gap 0.099 m, beyond 0.216 m; `mux_override` stood after 0.72 s, Nav2 back after 0.52 s). H1-H10 printed the stated values, H1 at its second try; H9 (e) printed 11 messages during the demo drive. The GIF, `docs/media/phase-03b-zones.gif`: the demo from the spawn to (25.0, 10.25) and on to `pick_4_07`, both goals, 237 frames, 0.14 MB | The Phase 3b acceptance (plan §1 and S9): at least 48 of 50 goals with no keepout entry and no speed violation, the held command age under 0.12 s for 99.9 % and never over 0.15 s while moving, no base timeout while moving, an RTF of at least 0.95 on average, H1-H10 printing their values, every safety case passing, and a GIF of at most 3 MB: all met. Short nuisance STOPs are accepted and counted, not failed (R3-8). Bursts of other programs on the laptop came during two runs and changed no check: in the benchmark, 4.94 cores in one 2 s sample (RTF 0.762) during goals 35-36, with the held command age at most 0.083 s then; in the safety run, 1.5-3.2 cores over its last 90 s (RTF 0.884 over the worst 10 s), whose two cases gave the numbers of quiet runs. Both runs count, as 3a-runs' run 3 and S8b's repeat did. A first benchmark attempt was stopped in goal 25, before its end, and does not count. `--all` runs the whole safety acceptance with one command on one launch. The GIF draws the true polygons, not the masks, because `evaluate_navigation` judges against them, and the masks' margins then show as the trail slowing before a zone. A second benchmark on a quiet laptop (rest 0.27 cores) confirmed it: 9 of 9 checks, 50 of 50 goals, held command age at most 0.083 s, 7 nuisance STOPs, AMCL at most 0.086 m; two repeats before it met up to 9 cores of other programs and do not count. Bags 575 MB, and 209 MB for the stopped attempt | done | [measured](../src/warehouse_system_tests/README.md#phase-3b-acceptance-runs-stage-s9), [`--all`](../src/warehouse_system_tests/README.md#every-case-on-one-launch---all), [map_timelapse](../src/warehouse_system_tests/README.md#map_timelapse), [warehouse_navigation](../src/warehouse_navigation/README.md#checking-nav2-by-hand) |
+| 2026-12-12 | Stage S10, Phase 3b's documents: the learning report `docs/phase-reports/phase-03b-zones-and-safety.md` (7 concepts, 8 problems told as symptom, cause, fix and lesson, the last, `drop_pack_1`, still open, things that look wrong but are not, the measured results against the Phase 3b acceptance with the source of each number, seven exercises, a glossary) and ADR-010, "Enforce the zones with costmap filters, and stop with speed-banded fields" (plan D21, D20's filter servers and D22's two managers; P3-D8 to P3-D11, P3-D17, P3-D18, P3-D25, P3-D29, P3-D31, P3-D32 and P3-D35; P3-D19 and P3-D20 recorded as deferred to Phase 4; also `speed_limit_guard`, `catch_all` for every command, the S8c trial and the short STOPs accepted), with its index row and the reports' index row. The plan's §5 now holds Phase 3b as built, with its measured numbers, and Phase 4a gains what Phase 3b deferred: the tote, the self-filter and its `ros-jazzy-laser-filters` install, and the loaded checks; its §2.3-§2.6, §3 and §4 follow what was built (the corner lidars' topics and frames, the six filter topics, `filter_container` and `speed_limit_guard`, revision C decided and accepted unloaded), and its §5 intro says how changes are made since ADR-008. Also: the root README's Phase 3b section with its GIF, "Change a zone" and the `KeepoutFilter` warning after teleop in the `warehouse_navigation` README, `warehouse_system_tests`' package description, and the `wait_for_receiver` docstring in `route_driver.py`, which no longer explains Phase 2's late first commands with resends, as the Phase 3a report had promised (no code or value changed) | Plan stage S10: each part's report and ADR are written while its work is fresh, before its review and tag. Every command of the report's "Try it yourself" was run as written on 2026-12-12, headless (`rviz:=false` added), in a clean shell, with another program using about four cores (copies and bags in a scratch folder instead of `/tmp/zone_try` and `bags/`): `masks --report` 9 of 9 rules; the staff crossing at 0.5 m/s in a copy failed the committed speed mask (14,714 cells), and after `generate` passed 9 of 9 with the speed hash 311023831c…; the filter servers alone served that hash; `navigate --pose 25.0 10.25 0` SUCCEEDED after 48.2 s, with `speed_limit` 0.3, 0.0 and 0.5; goals 11-12 with `--with-scans` passed 9 of 9 checks, and their one STOP (0.14 s at goal 12) was explained as a nuisance stop; a 0.20 m post behind the robot was seen by `lidar_corner_rr` only, 36 points per scan; a box dropped 0.018 m into `fast` stopped the robot 165 ms later (limit 250 ms), 0.164 m from it; `safety_scenarios --all` with one placement each passed 5 of 5 cases | done | [Phase 3b report](phase-reports/phase-03b-zones-and-safety.md), [ADR-010](decisions/ADR-010-enforce-zones-with-costmap-filters-and-stop-with-speed-banded-fields.md) |
 
 ## Planned features
 
@@ -1071,10 +1089,14 @@ Short list per milestone; details and acceptance criteria are in the plan. All *
 - **M1 Core AMR (`v1.0.0`)**
   - Phase 1's demo GIF: teleop with the RViz sensor view, recorded by the maintainer (steps in
     [exercise 7 of the Phase 1 report](phase-reports/phase-01-robot-description.md#exercise-7-run-the-demo-with-windows-and-record-the-gif)).
-  - Phase 3b: its acceptance runs and GIF (S9), its documents (S10), and its review, demo and
-    tag (S11). The keep-out and speed zones (S6a, S6b), robot revision C with two low corner
-    lidars (S7) and the safety fields, measured (S8a, S8b), exist.
+  - Phase 3b: its review, demo and tag (S11). The keep-out and speed zones (S6a, S6b), robot
+    revision C with two low corner lidars (S7), the safety fields, measured (S8a, S8b), the
+    acceptance runs and GIF (S9) and the documents (S10) exist.
   - Custom interfaces and a behaviour-tree task executor (Phase 4a).
+  - What Phase 3b deferred to Phase 4 (plan §5, Phase 4a; P3-D19, P3-D20): the tote on the tray
+    (`tote:=true`, visual only), the scan self-filter it needs (`laser_filters`, installed with
+    `rosdep install`), `coverage` and `turn_in_place` with the tote (16 + 16 cases), AMCL with
+    the tote, and the loaded information runs.
   - Order manager, order generator and KPI tracking (Phase 4b).
   - Operator dashboard v1, our own Flask web app: overview, orders, live map, live updates
     (Phase 4c).

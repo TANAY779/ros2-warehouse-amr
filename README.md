@@ -8,12 +8,13 @@ A simulated warehouse in which autonomous mobile robots (AMRs) will fulfil order
 themselves, scan inventory and work as a fleet. It is being built with ROS 2 Jazzy, Nav2 and
 Gazebo Harmonic, one phase at a time, and each phase will end with a recorded demo.
 
-> **Status:** Phases 1, 2 and 3a (Nav2 navigation) are done. Our
-> own robot drives itself with Nav2 to goal poses and named locations in a warehouse generated
-> from one layout file, localized by AMCL on a map it made with slam_toolbox. Teleop overrides
-> Nav2 through `twist_mux`, checked by the same safety fields. Next is
-> Phase 3b: keep-out and speed zones, the safety fields judged in Gazebo, and two low corner
-> lidars (robot revision C). Phase 1's demo GIF is still to be recorded.
+> **Status:** Phases 1, 2 and 3a (Nav2 navigation) are done, and Phase 3b (zones and safety)
+> has met its acceptance; its review and tag are next. Our own robot drives itself with Nav2 to
+> goal poses and named locations in a warehouse generated from one layout file, localized by
+> AMCL on a map it made with slam_toolbox. It plans round six keep-out zones, slows to 0.3 or
+> 0.5 m/s in ten speed zones, and stops for what is in its way on every side, seen by the lidar
+> puck on its deck and two low corner lidars (robot revision C). Teleop overrides Nav2 through
+> `twist_mux`, checked by the same safety fields. Phase 1's demo GIF is still to be recorded.
 
 ## Roadmap
 
@@ -27,6 +28,42 @@ Gazebo Harmonic, one phase at a time, and each phase will end with a recorded de
 
 The full phased plan is in [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md); design decisions are
 recorded in [docs/decisions/](docs/decisions/).
+
+## Phase 3b: zones, safety fields and revision C
+
+![Nav2 drives the robot from its spawn past the packing area and round the forklift area to a corridor, then up aisle 4 to pick_4_07; the keep-out zones are drawn in red and the speed zones in amber, and the robot slows inside the speed zones](docs/media/phase-03b-zones.gif)
+
+Nav2 drives the robot from its spawn to (25.0, 10.25), between the forklift area and the
+machinery, then on to `pick_4_07` in aisle 4. Keep-out zones are red and speed zones amber; the
+trail is the robot's outline, darker where it drove faster, and the orange line is its plan. The
+robot slows to 0.3 m/s before it reaches the packing area and drives along its edge without
+entering it, bends round the forklift area at 1.0 m/s, and goes up aisle 4 at 0.5 m/s. Two goals,
+78.5 s of driving, shown in 26 seconds.
+
+- **Keep-out and speed zones.** `generate` turns the zones of `layout.yaml` into masks for Nav2's
+  costmap filters: Smac plans round the six keep-out zones, and the controller slows to a speed
+  zone's cap (0.3 or 0.5 m/s) a margin before the robot reaches it. A small node,
+  `speed_limit_guard`, passes on only a zone's limit
+  ([ADR-010](docs/decisions/ADR-010-enforce-zones-with-costmap-filters-and-stop-with-speed-banded-fields.md)).
+- **Safety fields on every side.** Two low lidars on opposite corners (robot revision C) see what
+  is too low for the lidar puck on the deck. The collision monitor's six fields grow with the
+  command, sized for a 0.25 s reaction.
+- **Measured, not tested.** With the zones loaded, Nav2 reached all 50 goals of the frozen set.
+  The robot never entered a keep-out zone (it kept at least 0.61 m away) and never went over a
+  speed cap in 35 zone entries. A box that appeared just inside the field stopped the robot
+  71-141 ms later (limit 250 ms) without contact, and the safety cases passed 207 of 207 checks.
+  The zones cost time: 1427 s for the 50 goals, against about 1040 s without them.
+
+Try it (after the quick start below):
+
+```bash
+ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false
+ros2 run warehouse_ops navigate --pose 25.0 10.25 0   # in a second terminal: past the zones
+```
+
+The [Phase 3b report](docs/phase-reports/phase-03b-zones-and-safety.md) explains how it works and
+has seven hands-on exercises, among them changing a zone, a STOP explained and every safety case
+at once.
 
 ## Phase 3a: Nav2 navigation
 
@@ -97,8 +134,9 @@ has ten hands-on exercises, among them making a map of your own.
   hands-on exercises. Start with
   [Phase 0: repository foundation](docs/phase-reports/phase-00-foundation.md), then
   [Phase 1: the robot](docs/phase-reports/phase-01-robot-description.md),
-  [Phase 2: the warehouse world, its map and localization](docs/phase-reports/phase-02-warehouse-world.md)
-  and [Phase 3a: Nav2 navigation](docs/phase-reports/phase-03a-nav2-navigation.md).
+  [Phase 2: the warehouse world, its map and localization](docs/phase-reports/phase-02-warehouse-world.md),
+  [Phase 3a: Nav2 navigation](docs/phase-reports/phase-03a-nav2-navigation.md) and
+  [Phase 3b: zones, safety fields and revision C](docs/phase-reports/phase-03b-zones-and-safety.md).
 - [docs/decisions/](docs/decisions/): architecture decision records (ADRs).
 - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md): the phased project plan.
 - [docs/PERCEPTION.md](docs/PERCEPTION.md): the perception design (not built yet): ArUco
@@ -176,12 +214,12 @@ The repository root is the colcon workspace: packages live in `src/`, and colcon
 | Path | Contents |
 |---|---|
 | `src/warehouse_bringup/` | Top-level launch files (`sim.launch.py`, `localization:=none\|slam\|amcl`, `navigation:=true`), twist_mux's configuration, RViz configurations, the teleop window |
-| `src/warehouse_description/` | The robot: `robot.yaml`, xacro model, ros2_control and controller configuration; `safety_fields`, the derivation of the collision monitor's fields |
+| `src/warehouse_description/` | The robot (revision C: a front lidar and two low corner lidars): `robot.yaml`, xacro model, ros2_control and controller configuration; `safety_fields`, the derivation of the collision monitor's fields |
 | `src/warehouse_gazebo/` | Gazebo worlds (the warehouse world is generated by `warehouse_layout`), robot spawning, ros_gz bridge configuration |
-| `src/warehouse_layout/` | The warehouse in one `layout.yaml`: fit rules, preview, generators, and the map tools `rasterize` and `check_map` |
-| `src/warehouse_navigation/` | The odometry EKF, slam_toolbox mapping, AMCL localization, the warehouse map, and Nav2 (parameters, behaviour trees, launch) |
+| `src/warehouse_layout/` | The warehouse in one `layout.yaml`: fit rules, preview, generators (the world, the location registry and the zone masks), `masks` to report on the masks, and the map tools `rasterize` and `check_map` |
+| `src/warehouse_navigation/` | The odometry EKF, slam_toolbox mapping, AMCL localization, the warehouse map, the zone masks and their filter servers, `speed_limit_guard`, and Nav2 (parameters, behaviour trees, launch) |
 | `src/warehouse_ops/` | Operator tools: `navigate` sends the robot to named locations of the location registry, or to poses on the map, with Nav2 |
-| `src/warehouse_system_tests/` | Simulation test tools: `drive_route`, `evaluate_localization`, `map_timelapse`, `measure_load`, the navigation benchmark (`goal_set`, `nav_benchmark`, `evaluate_navigation`) and `safety_scenarios` |
+| `src/warehouse_system_tests/` | Simulation test tools: `drive_route`, `evaluate_localization`, `map_timelapse`, `measure_load`, the navigation benchmark (`goal_set`, `nav_benchmark`, `evaluate_navigation`) and `safety_scenarios`, the safety cases, with test bodies made in Gazebo by `gz_world` |
 | `docs/` | Project status, phase reports, project plan, perception design and research, architecture decision records |
 | `.devcontainer/` | Development container (default and headless configurations) |
 
