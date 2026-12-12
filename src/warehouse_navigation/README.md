@@ -556,7 +556,15 @@ scenarios: `turn_in_place` for `rotate` (stage S8a: in two runs the monitor stop
 turns next to a post, 11-29 ms after the first command, and the robot did not turn; with
 `catch_all`'s new range, in the goal-end stage, again all 16, 11-22 ms;
 [warehouse_system_tests README](../warehouse_system_tests/README.md#safety-scenarios)), then
-stage S8b's `stopping` and `dropped_box` for the bands that drive.
+stage S8b's `stopping` and `dropped_box` for the bands that drive (2026-12-12, judged from
+ground truth). Driven at a standing box, tall or low, at 0.3, 0.5 and 1.0 m/s ahead and
+0.3 m/s back, the robot stopped in all 16 cases. The first zero on `cmd_vel` came -25 to +54 ms
+after the box entered the active field (before it, when the lidars' noise put points on its face
+early), and the robot stood 0.196-0.356 m from the box. When a box appeared 0.02 m inside the
+field during a Nav2 goal, at 1.0 m/s on the open floor (`fast`) and 0.5 m/s in aisle 4 (`aisle`),
+the robot stopped in all 8 cases, 67-142 ms after the box appeared, 0.158-0.257 m from it. The
+limit is a reaction of 0.25 s and no contact, so the fields are big enough as they are, and the
+EKF fallback of plan P3-D29 (`predict_to_current_time`) is not needed. No field changed.
 
 The monitor picks the field from the command it receives, not from how fast the robot moves.
 Before the stall fix (2026-11-17), the `fast` field, which reaches 1.0 m ahead and 0.55 m to
@@ -573,6 +581,33 @@ approach that heads at a wall at an angle from further away: on the way to `drop
 robot still stands at the packing counter for up to 19 s at a time. The numbers before and
 after, and that open point, are in the
 [`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-after-the-stall-fix).
+
+**Short stops in the `fast` band** (stage S8b). Since stage S7 the monitor stops the robot 3-5
+times in each run of goals 1-20, for 0.06-0.46 s, nearly always at the same goals: 12, 14, 16 and
+19. With every lidar's scans in the bag, `evaluate_navigation` names the points behind each STOP
+([measured](../warehouse_system_tests/README.md#measured-with-the-stops-explained-stage-s8b)).
+In all 8 STOPs of S7's run with the scans and of S8b's runs, the command was in band `fast`
+(0.52-0.85 m/s), and every point lay at the far end of the field, 0.95-1.00 m ahead of
+`base_footprint`, on a wall, a pilaster or a rack's end guard about 1 m ahead. None lay within
+what the command itself needs: its own sweep until the robot stands, plus the 5 cm, 0.61-0.83 m
+ahead. So these are nuisance stops. One field serves the whole band, sized for its fastest
+command, 1.0 m/s while turning at 1.0 rad/s, and Nav2 drives these stretches slower and
+straighter. They cost no goal, and the robot drives on at once. Plan §3.4 makes splitting a band
+the tuning step only if such stops cost goals, so the fields stay as they are. Whether to change
+anything is the owner's decision. The options; none was tried, and the 6 and 7 of 8 come from
+checking the recorded points against the smaller fields offline:
+
+| Option | What changes | Of the 8 STOPs | What it costs |
+|---|---|---|---|
+| (a) Accept them | Nothing; S9 keeps counting them (plan R3-8) | none removed | A stop of up to 0.5 s a few times in 20 goals |
+| (b) Split `fast` by speed | A band for 0.50-0.75 m/s, its field 0.81 m ahead and 0.49 m to each side; 0.75-1.00 m/s keeps today's field | 6 removed, not goal 16's (0.85 m/s) | A seventh band, and `stopping` and `dropped_box` again for it |
+| (c) Split `fast` by turn rate (plan §3.4) | A band for 0.50-1.00 m/s at \|ω\| ≤ 0.2 rad/s, its field 0.97 m ahead and 0.34 m to each side; the turning commands keep today's field | 7 removed, not S7's goal 14 (ω -0.40) | As (b) |
+| (d) RPP slows earlier near obstacles | A larger `cost_scaling_dist` (0.7 m now), so near walls the commands fall into `aisle` | not checked | Slower past every wall; retunes Phase 3a's controller |
+| (e) Paths further from walls | A larger inflation for the planner | not checked | Less room in narrow places; the masks' planning margins follow it |
+| (f) Fields shaped like the sweep | Each field follows the swept outline instead of a rectangle, so its far corners are cut | not checked; it helps where the points lie in a far corner | More polygon points to derive and check by hand |
+
+Options (b), (c) and (f) make a field smaller for some commands, so each would need the bands
+that drive measured again with `stopping` and `dropped_box`, as S8b did.
 
 ### Keep-out and speed zones
 

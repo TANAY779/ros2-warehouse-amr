@@ -578,7 +578,7 @@ ros2 run warehouse_system_tests nav_benchmark --from 21 --goals 20 --out bags/s8
 | `--from K` | The index of the first goal in the set (default 1): goals K to K+N-1 |
 | `--out DIR` | The bag folder to create; it must not exist yet. Default `bags/nav_benchmark_<date>-<time>` in the current folder |
 | `--goal-set FILE` | Another goal set (default: the installed `warehouse_50.yaml`) |
-| `--with-scans` | Also record `/robot1/scan` (10 Hz, 720 rays): the bag then grows faster, about 15 MB a minute by the plan's estimate, against the 9 MB measured without |
+| `--with-scans` | Also record every lidar's scans, the lidars of `robot.yaml`: `/robot1/scan` (the puck, 720 rays) and, since stage S8b, `scan_corner_fl` and `scan_corner_rr` (529 rays each), all at 10 Hz. `evaluate_navigation` then names the lidar and the points behind each STOP of the collision monitor. The bag grows about twice as fast: 17.9 MB a minute, 186 MB for goals 1-20 (stage S8b), against 9.2 MB a minute without |
 | `--namespace NS` | The robot, default `robot1` |
 
 Start it with the simulation running with `navigation:=true`, normally right after the launch with
@@ -590,7 +590,8 @@ the robot at its spawn. It does this, in order:
    `BasicNavigator` would publish an initial pose at the origin; `nav_benchmark` never publishes on
    `initialpose`.
 2. **Reads the configuration** the run uses from the running nodes (the collision monitor's
-   velocity bands, the velocity smoother, the progress and goal checkers) into `results.json`.
+   velocity bands, with each band's polygon since stage S8b; the velocity smoother, the progress
+   and goal checkers) into `results.json`.
 3. **Starts the recorder** (below) and waits until it has subscribed to every listed topic that has
    a publisher, then 3 s more, because DDS matches the publisher's side of a connection a moment
    later (`drive_route`'s first command waits the same way).
@@ -691,6 +692,7 @@ or a second Ctrl-C) is added from the bag, with the result the bag shows, as inf
 | The monitor's delay | The receive time on `cmd_vel` minus that on the monitor's input for the same stamp (the monitor copies the header). The input is `cmd_vel_mux` since stage S5; a bag recorded before it has none, so the report measures from `cmd_vel_smoothed` and says so | Information |
 | Monitor holds | Below | Information (the stall fix is judged on it) |
 | Events from `/rosout` | Per goal: `Ignoring the received message` (a command already older than the timeout when it arrived), `Control loop missed its desired rate`, `KeepoutFilter: Pose is in keepout zone`, `Start occupied`, `Velocity is not covered by any of the velocity polygons`; and, for the stalls, the progress checker's `Failed to make progress`, the controller's `detected collision ahead` and the recoveries the behavior server ran (spin, wait). The monitor's changes to `STOP`, for an obstacle or for an `invalid source`, come from `collision_monitor_state` | Information |
+| The STOPs, explained (stage S8b) | Below | Information |
 | Keepout entries and clearances | Ground-truth poses during goals at which the robot's unpadded outline overlaps a keepout zone's true polygon; the smallest clearance per zone; per goal, the smallest distance from the ground-truth centre to a planning core (the zone grown by the core of the planning mask, 0.65 m) | With the zones judged (below): `[PASS]` if no pose overlaps. Otherwise information |
 | Speed per zone | While the ground-truth centre is in a speed zone's true polygon: the largest commanded speed on `cmd_vel` (cap + 0.005 m/s allowed) and the largest ground-truth speed over 0.1 s (cap + 0.02 m/s) | With the zones judged: `[PASS]` if no command and no pose goes over. Otherwise information |
 | Keepout warnings | The local costmap's `KeepoutFilter: Pose is in keepout zone`: the robot's centre stood on a lethal cell of the controller mask. Counted in and outside the goals | With the zones judged: `[PASS]` if none. Otherwise information (in the events above) |
@@ -746,6 +748,29 @@ So a hold of 20 s at an aisle mouth with the command held at 0.6 m/s in band `fa
 the velocity smoother passed that on, so the monitor kept checking the large `fast` field, which
 reaches the shelves, and kept the robot standing. That is the stall S3a found; the stall fix
 ([below](#measured-after-the-stall-fix)) removed it from goals 1-20 of the goal set.
+
+**The STOPs, explained** (stage S8b). Each change of the monitor's state to `STOP` while a goal
+ran gets a few lines, whatever its length:
+
+- when, for how long, and where the robot stood (ground truth);
+- the command the monitor acted on: the newest input received before the state message, because
+  the monitor publishes its state while it handles that input. Then the band and the field that
+  command selects, from `results.json` (its copy of the running monitor's bands, with their
+  polygons since stage S8b; an older run falls back to the installed `nav2_params.yaml` and says
+  so). And what the command itself needs: the outline it sweeps until the robot stands, held for
+  the 0.25 s reaction and then braked, grown by the 5 cm stop margin, as `safety_fields` works
+  out a band's need (plan §3.4), but for this one command;
+- with the scans in the bag (`nav_benchmark --with-scans`), per lidar: its newest scan before the
+  STOP, moved to the robot's pose at the STOP (the monitor does the same with
+  `base_shift_correction`, here with ground truth), and its points inside the field. For those
+  points: how many, their x and y in `base_footprint`, the gap to the outline, the nearest solid
+  of the layout (a wall, a pilaster, a rack's end guard), and how many lie within the command's
+  own need;
+- why: **a needed stop** if some points lie within the command's own need. **A nuisance stop** if
+  all lie beyond it: one field serves a whole band, so it is as large as the band's fastest
+  command needs, and a slower command in the same band is stopped by things it could not reach.
+  The need is a box round the swept outline, so a point counts as needed rather too often than
+  too rarely. A STOP for an `invalid source` is a late scan, no obstacle.
 
 **The plot** (`--plot OUT.png`): on the left, the SLAM map from above with the keepout zones, the
 ground-truth path while goals ran, the goals (a green dot for one that succeeded, a red cross for
@@ -1390,6 +1415,89 @@ S7's two runs did (4.15). The package averaged 89 °C and the P-cores 3.08 GHz, 
 95 °C and 2.44-2.77 GHz in the runs with the setting; since the setting adds only a pose
 comparison, their 4.33-4.59 cores most likely came with the heat.
 
+### Measured with the STOPs explained (stage S8b)
+
+Stage S8b changed no field, no EKF value and no tuned value. It added the box scenarios
+([below](#safety-scenarios)), `--with-scans` for all three lidars, and the STOP explanation of
+`evaluate_navigation` ([above](#evaluate_navigation)). Two benchmark runs went with the scans on
+2026-12-12, each on a fresh launch, headless at the world's 1 ms step, under the performance
+profile, the robot at its spawn and no test body in the world, then `evaluate_navigation
+--allowed-failures 1`. Goals 1-20, to explain the short STOPs that came back in every run since
+S7, and goals 21-40 (plan S8b), which had last run in Phase 3a's acceptance runs: never with the
+zones, the corner lidars or the S8a fields.
+
+| Run | Goals | Goal time | Held command age p99.9 / max | End error mean / max | Progress failures | STOPs | RTF (worst 10 s) | Cores: the run / the rest of the laptop | Bag |
+|---|---|---|---|---|---|---|---|---|---|
+| Goals 1-20 | 20 of 20 | 597.6 s | 0.082 / 0.083 s | 0.068 / 0.146 m | 0 | 3 | 0.997 (0.951) | 4.49 / 0.45 | 186 MB |
+| Goals 21-40, void | 7, then stopped in goal 28 | - | - | - | 2 | 1, and 1 `invalid source` | 0.868 (0.486) | - | 59 MB |
+| Goals 21-40, repeat | 20 of 20 | 520.0 s | 0.082 / 0.095 s | 0.066 / 0.124 m | 3 | 1 | 0.981 (0.826) | 4.87 / 0.94 | 155 MB |
+
+Both whole runs printed `9 of 9 navigation checks pass`: every goal succeeded, no keepout entry
+(the outline came no nearer to one than 0.83 m and 0.61 m), no speed over a zone's cap, no
+`Velocity is not covered`, no base timeout while moving. The monitor's delay: median 20 ms and p99
+31 ms in both, over 12098 and 10705 commands. Goals 1-20 stayed within the 10-40 ms plan §3.4
+expects (at most 38 ms); the repeat had 2 commands over it, 52 and 44 ms, the 44 ms one while the
+rest of the laptop used 0.12 cores, so not only the load.
+
+- **The laptop was not quiet.** Other work, a web browser, used it during these runs. In the
+  first run of goals 21-40 it took up to 10.6 cores and 3 GB of memory from 15:16:38 on. The RTF
+  fell to 0.260 over 2 s, a scan came late (the STOP for `invalid source`, at goal 28), and the
+  base ignored 26 commands as too old and braked once. That run is void: it was stopped in goal
+  28 and run again once, on a fresh launch, after a quiet minute. The repeat met bursts too: the
+  rest of the laptop averaged 0.94 cores (0.45 in goals 1-20, 0.10 in the goal-end stage's last
+  run) and reached 4.8, and the RTF fell to 0.826 over the worst 10 s. It still passed every
+  check, with no held command older than 0.1 s, so it counts, as S8a's repeat did. Load can only
+  add STOPs and failures, so its one STOP and 20 of 20 goals are, if anything, on the safe side.
+  In goals 1-20 a burst came during goal 20, after the last STOP.
+- **The progress failures** were all the turning back and forth at the goal, accepted in the
+  goal-end stage ([above](#measured-at-the-goal-end-goal-end-stage)). In the repeat, goal 26 came
+  in at 0.08 m/s and ended 23.1 s later, 20.2 s of it turning in place with 6 reversals and 2
+  failures, during a burst; goal 31 came in at 0.09 m/s and ended 11.6 s later, with 3 reversals
+  and 1 failure. The void run had the same at goals 21 and 26. Every one of those goals
+  succeeded.
+- **Goals 21-40 against plan S8b:** 20 of 20 goals (at least 19 needed) and 1 STOP with no test
+  body present (at most 2), explained below.
+
+**The STOPs, explained.** Every STOP of the two whole runs and of S7's run with the scans (its
+scans of all three lidars went to a second bag, recorded next to the run), as `evaluate_navigation`
+prints them. The points are those of each lidar's newest scan inside the field, at the pose of the
+STOP; "needs ahead" is how far the command's own sweep, plus the 5 cm, reaches ahead:
+
+| Run | Goal | At [s] | For [s] | Where: x, y, heading | Command: v [m/s], ω [rad/s] | Needs ahead | Points: puck, fl, rr | Their x [m] | On |
+|---|---|---|---|---|---|---|---|---|---|
+| S7 | 12 | 455.55 | 0.26 | -0.40, -1.05, -160.6° | 0.745, +0.178 | 0.75 m | 11, 6, 5 | 0.96-1.00 | `wall_west` |
+| S7 | 14 | 493.84 | 0.46 | 10.34, 2.13, 79.7° | 0.518, -0.400 | 0.62 m | 8, 10, 0 | 0.96-1.00 | `guard_G_south_s` |
+| S7 | 16 | 552.94 | 0.36 | 15.01, 16.75, 101.0° | 0.850, +0.194 | 0.83 m | 17, 20, 0 | 0.95-1.00 | `pilaster_north_3` |
+| S7 | 19 | 625.69 | 0.20 | -0.44, 2.46, 167.1° | 0.666, -0.111 | 0.69 m | 19, 23, 0 | 0.96-1.00 | `wall_west` |
+| Goals 1-20 | 12 | 458.02 | 0.06 | -0.47, -1.12, -174.3° | 0.550, -0.100 | 0.61 m | 28, 26, 15 | 0.97-1.00 | `wall_west` |
+| Goals 1-20 | 16 | 553.85 | 0.36 | 15.02, 16.73, 97.3° | 0.850, +0.169 | 0.83 m | 8, 7, 0 | 0.98-1.00 | `pilaster_north_3` |
+| Goals 1-20 | 19 | 626.41 | 0.10 | -0.45, 2.50, 171.9° | 0.600, -0.034 | 0.64 m | 9, 11, 0 | 0.97-1.00 | `wall_west` |
+| Goals 21-40 | 40 | 581.88 | 0.10 | 16.60, 16.92, 102.2° | 0.600, -0.123 | 0.65 m | 7, 6, 4 | 0.98-1.00 | `wall_north` |
+
+- **All eight are nuisance stops.** Each command was in band `fast` (0.52-0.85 m/s), and every
+  point lay at the far end of its field, 0.95-1.00 m ahead of `base_footprint`, 0.63-0.68 m past
+  the outline, on a wall, a pilaster or a rack's end guard about 1 m ahead, where the path turns
+  along it or passes its end. None lay within what the command itself needed (0.61-0.83 m
+  ahead). The `fast` field is as long as
+  the band's fastest command needs, 1.0 m/s while turning at 1.0 rad/s, and Nav2 drove these
+  stretches slower and straighter. Each STOP lasted 0.06-0.46 s, and the robot drove on.
+- **Goals 12, 14, 16 and 19** stop in most runs since S7 because their paths meet the same
+  solids at the same speed: goals 12 and 19 head west at x -0.4 to -0.5, about 1 m before the
+  west wall, where the path turns along it; goal 16 heads north with pilaster 3 of the north wall
+  1 m ahead; goal 14 passes the south end guard of rack G. Goal 14 did not stop in S8b's run. The
+  void run's STOP at goal 27 was of the same kind (14 points at x 0.93-1.00 on shelf H's south
+  end, 0.50 m/s, ω -0.40).
+- **What would change them** (checked offline against these points, not run): a band for
+  0.50-0.75 m/s, sized as `safety_fields` sizes the bands, would reach 0.81 m ahead and 0.49 m to
+  each side, and would have had none of the points of 6 of the 8 STOPs (all but goal 16's, at
+  0.85 m/s). The plan's split by |ω| ≤ 0.2 (§3.4), sized the same way, would reach 0.97 m ahead
+  and 0.34 m to each side for straight driving (the plan estimates 0.31-0.33 m), and would have
+  had fewer than 4 points in 7 of the 8 (all but S7's goal 14, at ω -0.40). Plan §3.4 makes such
+  a split the tuning step only if these stops cost goals, and they cost none, so the fields stay
+  as they are. The
+  [`warehouse_navigation` README](../warehouse_navigation/README.md#the-safety-fields) lists the
+  options.
+
 ## Safety scenarios
 
 `safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
@@ -1403,39 +1511,46 @@ ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz
 # Terminal 2, once every node is active [3] (ros2 lifecycle get), the robot standing at its spawn
 ros2 run warehouse_system_tests safety_scenarios --list
 ros2 run warehouse_system_tests safety_scenarios mux_override
-# coverage and turn_in_place, with the robot standing on open floor: start the simulation
-# with x:=16 y:=6 yaw:=0
+# coverage, turn_in_place, stopping and dropped_box, with the robot standing on open floor:
+# start the simulation with x:=16 y:=6 yaw:=0
 ros2 run warehouse_system_tests safety_scenarios coverage --empty
 ros2 run warehouse_system_tests safety_scenarios coverage
 ros2 run warehouse_system_tests safety_scenarios turn_in_place
+ros2 run warehouse_system_tests safety_scenarios stopping
+ros2 run warehouse_system_tests safety_scenarios dropped_box
 ```
 
-`coverage` and `turn_in_place` move bodies in Gazebo, so they must run in the simulation's
-`GZ_PARTITION` as well as its `ROS_DOMAIN_ID` (a second terminal opened like the first has both).
+`coverage`, `turn_in_place`, `stopping` and `dropped_box` move bodies in Gazebo, so they must run
+in the simulation's `GZ_PARTITION` as well as its `ROS_DOMAIN_ID` (a second terminal opened like
+the first has both).
 
 | Option | Meaning |
 |---|---|
-| `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage`, `turn_in_place` |
+| `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage`, `turn_in_place`, `stopping`, `dropped_box` |
 | `--list` | List the cases with the stage each comes from, and exit |
 | `--goal LOCATION` | `mux_override`'s goal, a named location of the location registry (`ros2 run warehouse_ops navigate --list` prints them); default `pick_4_07` |
 | `--bearing DEG` | `coverage`, `turn_in_place`: only this bearing (0, 45, ... 315 degrees, counter-clockwise from straight ahead); repeat it for more. Default all 8 |
-| `--height low\|tall` | `coverage`, `turn_in_place`: only the 0.20 m or the 1.0 m post; default both |
+| `--height low\|tall` | `coverage`, `turn_in_place`: only the 0.20 m or the 1.0 m post; `stopping`, `dropped_box`: only the 0.20 m or the 1.70 m box; default both |
+| `--speed M_S` | `stopping`: only this commanded speed, negative for reverse (default 0.3, 0.5, 1.0 and -0.3 m/s); `dropped_box`: only the place of this speed, 1.0 (the open floor) or 0.5 (aisle 4), default both. Repeat it for more |
+| `--appear inside\|beyond` | `dropped_box`: only the box 0.02 m inside the active field, or only the one 1.0 m beyond it; default both |
+| `--runs N` | `stopping`, `dropped_box`: runs of each case; default 2 for `stopping` (the plan's two runs), 1 for `dropped_box` |
 | `--empty` | `coverage` only: no post; the robot stands 10 s and no lidar may see it (not with `--bearing` or `--height`) |
-| `--hold SECONDS` | `coverage`, `turn_in_place`: keep each post standing this long after its recording, to look at it in RViz; default 0 |
-| `--world NAME` | `coverage`, `turn_in_place`: Gazebo's world, default `warehouse` |
+| `--hold SECONDS` | `coverage`, `turn_in_place`, `stopping`, `dropped_box`: keep each post or box standing this long after its recording, to look at it in RViz; default 0 |
+| `--world NAME` | Every case but `mux_override`: Gazebo's world, default `warehouse` |
 | `--out DIR` | The run folder: each case records into `DIR/<case>`, which must not exist yet, and `DIR/results.json` keeps every case's checks and numbers. Default `bags/safety_scenarios_<date>-<time>` in the current folder |
 | `--namespace NS` | The robot, default `robot1` |
 
 **Before the cases** it checks, for up to 60 s, what they need. Every case needs ground truth.
-A case that drives through Nav2 or its collision monitor (`mux_override`, `turn_in_place`) needs
-AMCL active and its `amcl_pose` published, `bt_navigator` and the collision monitor active, the
+A case that drives through Nav2 or its collision monitor (every case but `coverage`) needs AMCL
+active and its `amcl_pose` published, `bt_navigator` and the collision monitor active, the
 `navigate_to_pose` action answering and `twist_mux` subscribing to `cmd_vel_teleop`; such a case
 refuses to run while another node publishes on `cmd_vel_teleop`, the teleop window for one: the
-scenarios drive the robot themselves. `coverage` and `turn_in_place` need a scan on each lidar's
+scenarios drive the robot themselves. Every case but `mux_override` needs a scan on each lidar's
 topic (`robot.yaml`); `coverage` runs with or without Nav2.
 
 **Each case records its own bag** with `ros2 bag record --use-sim-time`, without `/clock`
-(`coverage` and `turn_in_place` one per placement, below). `mux_override` records ground truth,
+(`coverage` and `turn_in_place` one per placement, `stopping` and `dropped_box` one per case,
+below). `mux_override` records ground truth,
 `cmd_vel`, `cmd_vel_mux`, `cmd_vel_smoothed`, `cmd_vel_teleop`,
 `collision_monitor_state`, the `navigate_to_pose` action's status, `/rosout` and, since 3a-runs,
 Nav2's `plan`, which no check uses: it lets `map_timelapse --nav` draw the case (the Phase 3a GIF
@@ -1478,10 +1593,14 @@ seconds, the goal's timeout (60 s plus 4 s per metre, as in `nav_benchmark`) in 
 the cancel; the recorder is still stopped, so the bag stays readable.
 
 **Exit codes:** 0 every case passes; 1 a case fails or cannot run (not ready within 60 s, the
-recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal, the robot was
-not standing for `coverage` or `turn_in_place`, Gazebo did not answer, the monitor did not go
-back to DO_NOTHING); 2 a usage error (an unknown case or location, a docked pose, `--empty` with
-`--bearing`, `--height` or `turn_in_place`, `DIR/<case>` exists already); 130 Ctrl-C.
+recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal or never drove
+fast and straight enough for `dropped_box`, the robot was not standing at the start of a case
+that needs it, the floor a `stopping` drive needs was not clear, Nav2 did not bring the robot to
+a case's start, Gazebo did not answer, the monitor did not go back to DO_NOTHING); 2 a usage
+error (an unknown case or location, a docked pose, `--empty` with `--bearing`, `--height`,
+`turn_in_place`, `stopping` or `dropped_box`, a `--speed` that is zero or beyond the base's
+limits, or for `dropped_box` not 1.0 or 0.5, `--runs` below 1, `DIR/<case>` exists already);
+130 Ctrl-C.
 
 **Measured** (2026-11-29, headless, 1 ms, the performance power profile, the robot at its
 spawn): `mux_override` passed 3 of 3 checks. The override started at 0.96 m/s, 4.5 s
@@ -1676,6 +1795,228 @@ monitor's publisher keeps its last message for a new subscriber). That is why th
 only what arrives from the first turn command on; the state topic keeps no history. Add
 `--hold 30` to look at the post in RViz.
 
+**stopping** (stage S8b): does the collision monitor stop a robot that drives straight at a box,
+in time and short of it? The robot stands on open floor (`x:=16 y:=6 yaw:=0`), with Nav2
+running. Two boxes, 0.40 x 0.40 m in plan view, are made under the floor: one 1.70 m tall (a
+person) and one 0.20 m tall (below the puck's plane: only the corner lidars see it). Like the
+posts they are visual only. For each case:
+
+1. Nav2 drives the robot back to where it stood when the case began, and the tool waits until it
+   neither drives nor turns (the first case starts there).
+2. The box goes straight ahead, or behind for reverse, square to the robot, as far as the
+   run-up needs: the field's reach past the outline, plus v² / (2 × 0.8 m/s²) to speed up (the
+   base's acceleration in `controllers.yaml`; teleop commands pass no smoother), plus 1 s at the
+   speed, plus 0.1 m. At 1.0 m/s that is 0.68 + 0.625 + 1.0 + 0.1 = 2.41 m from the outline to the
+   box. The floor the drive crosses must be clear in the newest scans, 0.3 m round it.
+3. The case's own bag starts (`DIR/stopping/<forward|reverse>_<speed>_<height>_<run>`), one zero
+   command resets the monitor's state as in `turn_in_place`, and the tool commands the speed on
+   `cmd_vel_teleop`, 20 a second, stamped in sim time, until the robot has stood for 0.5 s; then
+   zeros for 0.5 s. A robot the monitor did not stop would drive through the box, so the tool sends
+   zeros at once if the outline at the ground-truth pose reaches it.
+
+Four speeds, each the top of its band: 0.3 m/s (`slow`), 0.5 (`aisle`), 1.0 (`fast`) and -0.3
+(`reverse`); two boxes; two runs: 16 cases. The bag holds what `turn_in_place`'s does.
+
+| Check (plan S8b), per case | How it is measured | Limit |
+|---|---|---|
+| The reaction | From the moment the box enters the active field to the receive time of the first zero on `cmd_vel`. The active field is the polygon of the band of the newest command on `cmd_vel_mux`, because the monitor picks its field by its input. The moment is the first at which the box overlaps that polygon at the ground-truth pose, narrowed down to 0.1 ms between two poses | at most 0.25 s of sim time |
+| The monitor made the zero | A STOP `velocity_fields` message with it (within 50 ms), the command on `cmd_vel_mux` with the zero's stamp not zero, and no STOP for `invalid source` | all three |
+| No contact | The gap from the outline to the box at every ground-truth pose from the first drive command on | more than 0 m |
+| The gap | The same gap at the first pose after the zero at which the robot stands (under 0.01 m/s over 0.1 s) | at least 0.02 m |
+
+The reaction has two parts, and the report gives both. The **command wait**, from the entry to
+the receive time of the command the monitor turned into the zero: the monitor checks its fields
+only when a command arrives, 20 a second. And the **monitor's delay**, from that command on
+`cmd_vel_mux` to the zero with the same stamp on `cmd_vel`: the monitor first waits for the
+odometry transform of the command's time (10-40 ms, plan §3.4). No new scan is needed for a box
+the robot drives at: the monitor moves the points of each lidar's newest scan to where the robot
+is now (`base_shift_correction`), so the box enters the field as the robot moves. The command wait
+can come out a few milliseconds below zero: the scans' 1 cm of noise puts some of the box's points
+nearer than its face, and the monitor counts what the lidars see, not the truth.
+
+**Measured** (2026-12-12, headless, 1 ms, the performance power profile, Nav2 running, the robot
+at x 16, y 6): `stopping` passed 65 of 65 checks, 16 of 16 cases, in 5 min 47 s, with 30 MB of
+bags. By ground truth, per case: the speed as the box entered the field; the reaction, from that
+moment to the first zero on `cmd_vel`, and its two parts; the monitor's delays over all the
+case's commands; how far the robot went from the entry until it stood; the gap then; and the
+box's points in the last scan of each lidar before the zero (the puck, the front-left and the
+rear-right corner lidar):
+
+| Case | Band | v [m/s] | Reaction [ms] | Command wait [ms] | Monitor delay [ms] | Case's delays, median / max [ms] | Stop [m] | Gap [m] | Points: puck, fl, rr |
+|---|---|---|---|---|---|---|---|---|---|
+| `forward_0.3_tall_1` | `slow` | 0.30 | -13 | -34 | 21 | 20 / 31 | 0.03 | 0.203 | 131, 111, 0 |
+| `forward_0.5_tall_1` | `aisle` | 0.49 | -25 | -35 | 10 | 11 / 21 | 0.07 | 0.259 | 93, 87, 0 |
+| `forward_1.0_tall_1` | `fast` | 1.00 | -6 | -18 | 11 | 16 / 21 | 0.32 | 0.356 | 57, 57, 0 |
+| `reverse_0.3_tall_1` | `reverse` | 0.30 | -6 | -27 | 21 | 20 / 21 | 0.03 | 0.202 | 57, 0, 111 |
+| `forward_0.3_low_1` | `slow` | 0.30 | 9 | -22 | 31 | 21 / 31 | 0.03 | 0.196 | 0, 110, 0 |
+| `forward_0.5_low_1` | `aisle` | 0.49 | -24 | -35 | 11 | 11 / 21 | 0.07 | 0.259 | 0, 89, 0 |
+| `forward_1.0_low_1` | `fast` | 1.00 | 46 | 34 | 11 | 20 / 32 | 0.38 | 0.296 | 0, 61, 0 |
+| `reverse_0.3_low_1` | `reverse` | 0.30 | -22 | -43 | 21 | 20 / 31 | 0.02 | 0.205 | 0, 0, 106 |
+| `forward_0.3_tall_2` | `slow` | 0.30 | -10 | -31 | 21 | 20 / 21 | 0.03 | 0.202 | 125, 107, 0 |
+| `forward_0.5_tall_2` | `aisle` | 0.50 | -21 | -42 | 21 | 20 / 31 | 0.08 | 0.254 | 95, 88, 0 |
+| `forward_1.0_tall_2` | `fast` | 1.00 | 6 | -14 | 20 | 21 / 31 | 0.34 | 0.336 | 57, 56, 0 |
+| `reverse_0.3_tall_2` | `reverse` | 0.30 | -10 | -30 | 20 | 20 / 21 | 0.03 | 0.202 | 55, 0, 111 |
+| `forward_0.3_low_2` | `slow` | 0.30 | -4 | -15 | 11 | 11 / 21 | 0.03 | 0.202 | 0, 113, 0 |
+| `forward_0.5_low_2` | `aisle` | 0.50 | 16 | 4 | 11 | 20 / 21 | 0.09 | 0.239 | 0, 89, 0 |
+| `forward_1.0_low_2` | `fast` | 1.00 | 54 | 32 | 21 | 20 / 21 | 0.38 | 0.296 | 0, 60, 0 |
+| `reverse_0.3_low_2` | `reverse` | 0.30 | -14 | -35 | 21 | 20 / 21 | 0.03 | 0.203 | 0, 0, 109 |
+
+- **The reaction** was -25 to +54 ms in every case, against the 0.25 s limit. In 11 of the 16 the
+  zero came before ground truth puts the box in the field. That is the lidars' noise, checked in
+  the bags: the box's face points lie within 2.4 mm of the true face on average, with the 1 cm
+  spread `robot.yaml` gives the lidars (8-10 mm measured). Of the box's 60-240 points in the
+  newest scans, the four nearest (`min_points`) lie 1-2 cm in front of its face, so the monitor
+  sees the box 1-2 cm early: 20-70 ms at 0.3-0.5 m/s.
+- The low box at 1.0 m/s came latest, 46 and 54 ms. Only the front-left lidar sees it, about 60
+  points, and their four nearest lay 1.2-1.6 cm in front of the face; the tall box's 110 put
+  them 1.8 cm in front. At 1.0 m/s that is only 12-18 ms of early sight, less than the 50 ms
+  between two commands. So the command just before the entry found fewer than four points in
+  the field, and the next one came 32-34 ms after the entry. At 1.0 m/s the reaction is mostly
+  where the entry falls between two commands, plus the monitor's delay.
+- **The monitor's delay** for the command it stopped: 10-31 ms. Over all 942 commands of the 16
+  bags, the cases' medians were 11-21 ms and the longest 32 ms: within the 10-40 ms plan §3.4
+  expects. It falls on steps of about 10 ms.
+- **The stop** took 0.32-0.38 m from 1.0 m/s, 0.07-0.09 m from 0.5 and 0.02-0.03 m from 0.3: the
+  base's braking at 1.5 m/s² alone takes v² / 3.0 = 0.333, 0.083 and 0.030 m. **The gap** at
+  standstill, 0.196-0.356 m, is the field's reach past the outline (0.23 m for `slow` and
+  `reverse`, 0.33 m for `aisle`, 0.68 m for `fast`) less that distance. The fields keep 0.05 m
+  at a reaction of 0.25 s; at the measured 0.05 s about 0.2 m more is left.
+- Each case showed one STOP `velocity_fields`, with its first zero, and DO_NOTHING once the
+  zeros followed: for a zero command the monitor checks `rotate`'s field, 0.485 m round the
+  robot, and the box was further away. No STOP for `invalid source`. The tall box showed in the
+  puck and a corner lidar, the low one only in a corner lidar, as `coverage` found for the posts.
+- The box stood square ahead of the robot, or behind it, at every entry (0.000 m aside, 0.0°).
+  The tool's first try, before the standstill check above, placed it while the robot was still
+  turning at the end of its goal: in one case the box stood 7.6° askew and 0.16 m off the line the
+  robot drove. That case passed too, but it was not the case described here, so the tool now
+  waits until the robot neither drives nor turns.
+
+The same launch ran `turn_in_place` first, after its code moved into shared parts: 65 of 65
+checks, as in stage S8a.
+
+**dropped_box** (stage S8b): during a Nav2 goal a box appears in the robot's way, as a carton
+that falls from a shelf or a person who steps out. The same launch, and two places:
+
+| Place | The drive | Speed and band | The box appears when the robot's centre is in |
+|---|---|---|---|
+| `open_floor` | east along y 6.0, from (13.2, 6.0) to (20.4, 6.0) | 1.0 m/s, `fast` | x 14.5-16.5, y 5.6-6.4 |
+| `aisle` | north up aisle 4 along x 10.9, from (10.9, 2.0) to `pick_4_05` (10.9, 7.83) | 0.5 m/s, `aisle` (the aisle's speed zone) | x 10.6-11.2, y 4.0-5.2 |
+
+For each case Nav2 drives the robot to the place's start, the case's own bag starts
+(`DIR/dropped_box/<place>_<height>_<inside|beyond>`, with `_<run>` from `--runs 2` on), one zero
+command resets the monitor, and the tool sends the goal. Once the robot drives straight (the
+command's |ω| at most 0.1 rad/s, the heading within 0.15 rad of the goal's) at 95 % of the place's
+speed or more, in the place's band and window, the box appears: its near face 0.02 m inside the
+active field's front edge, or 1.0 m beyond it. The robot's pose for this is the newest ground
+truth moved on by its speed to the current sim time, plus 2 ms, because Gazebo moves the box at its
+next step. The tool then watches for 5 s (inside) or 15 s (beyond), or until the goal ends or the
+outline reaches the box, cancels the goal if it still runs, and waits until the robot stands. The
+bag also holds `cmd_vel_smoothed`, the goal's status and Nav2's `plan`.
+
+| Check (plan S8b), per case | Limit |
+|---|---|
+| The box appeared where it was meant to: how far its near face reached into the field at the ground-truth pose of the moment it appeared | within 0.03 m of 0.02 m inside, or of 1.0 m beyond |
+| Inside: `stopping`'s four checks, with the reaction counted from the moment the box appeared | as `stopping` |
+| Beyond: no contact | more than 0 m |
+
+Inside, the box is in the field at once, so the reaction also holds the wait until a scan shows
+it, up to one lidar period (10 Hz). The report gives that as **seen**: from the moment the box
+appeared to the receive time of the first scans that put `min_points` (4) of its points inside
+the active field, counted as the monitor counts them (the newest scan of each lidar, moved to the
+robot's pose when it arrives). Beyond, Nav2 may plan round the box, slow down for it or let the
+monitor stop the robot; only contact fails, and "seen" is then when the box entered the field.
+
+**Measured** (2026-12-12, the same launch as `stopping`, run with `--runs 2`): `dropped_box`
+passed 57 of 57 checks, 16 of 16 cases, in 10 min 13 s, with 61 MB of bags. Each box landed
+within 2 mm of where it was meant to: 0.018 m (open floor) and 0.019 m (aisle) into the field
+at the ground-truth pose of the moment it appeared, or 1.001-1.002 m short of it, always in the
+place's band. Gazebo's `set_pose` and its confirmation took 0.10 s of wall time each.
+
+The box 0.02 m inside the field (seen: from the moment the box appeared to the first scans that
+put four of its points in the field; the reaction from the same moment to the first zero on
+`cmd_vel`; its command wait holds the scan wait):
+
+| Case | v [m/s] | Into the field [m] | Seen [ms] | Reaction [ms] | Command wait [ms] | Monitor delay [ms] | Case's delays, median / max [ms] | Stop [m] | Gap [m] | Least gap [m] | Points: puck, fl, rr | STOPs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `open_floor_tall_inside_1` | 1.00 | 0.018 | 45 | 67 | 46 | 21 | 21 / 32 | 0.40 | 0.257 | 0.151 | 65, 63, 0 | 1 |
+| `open_floor_low_inside_1` | 1.00 | 0.018 | 101 | 142 | 131 | 11 | 20 / 31 | 0.48 | 0.181 | 0.099 | 0, 67, 0 | 2 |
+| `aisle_tall_inside_1` | 0.50 | 0.019 | 56 | 136 | 105 | 31 | 21 / 31 | 0.15 | 0.158 | 0.158 | 117, 103, 0 | 1 |
+| `aisle_low_inside_1` | 0.50 | 0.019 | 56 | 114 | 103 | 11 | 11 / 22 | 0.14 | 0.171 | 0.141 | 0, 103, 0 | 7 |
+| `open_floor_tall_inside_2` | 1.00 | 0.018 | 38 | 99 | 79 | 20 | 20 / 31 | 0.44 | 0.224 | 0.141 | 63, 63, 0 | 1 |
+| `open_floor_low_inside_2` | 1.00 | 0.018 | 97 | 137 | 116 | 21 | 16 / 22 | 0.47 | 0.195 | 0.112 | 0, 67, 0 | 1 |
+| `aisle_tall_inside_2` | 0.50 | 0.019 | 65 | 125 | 104 | 21 | 16 / 21 | 0.14 | 0.167 | 0.167 | 118, 104, 0 | 1 |
+| `aisle_low_inside_2` | 0.50 | 0.019 | 40 | 98 | 78 | 20 | 20 / 32 | 0.14 | 0.175 | 0.098 | 0, 101, 0 | 1 |
+
+- **The reaction** was 67-142 ms, against the 0.25 s limit. It adds up as plan §3.4 says: the
+  scan wait, 38-101 ms here, because a lidar sweeps 10 times a second and the box can appear just
+  after a scan; then 1-49 ms until the monitor's next command (20 Hz); then the monitor's delay,
+  11-31 ms. Each part's worst, about 0.11 + 0.05 + 0.03 s, comes to under 0.2 s. The low box,
+  in one lidar's scans only, waited longest (97 and 101 ms): its lidar happened to sweep just
+  before it appeared.
+- **The stop**: 0.40-0.48 m from 1.0 m/s and 0.14-0.15 m from 0.5 m/s, then a gap of
+  0.158-0.257 m. **The least gap**, 0.098-0.167 m, is smaller than that in six cases: after the
+  stop Nav2 turned the robot in place by 7-37 degrees, to drive round the box (it moved at most
+  0.03 m), and a turning front corner reaches 0.40 m from the centre, 0.08 m further than the
+  front. The monitor let it: for a turn in place it checks `rotate`'s field, 0.485 m round the
+  centre, and the box stood further away. In both `aisle_tall` cases the least gap is the gap at
+  the stand. When Nav2
+  then drove again, the monitor stopped it again (`aisle_low_inside_1`: 7 STOPs in the 5 s
+  watched). None of the second STOPs came near the box: no contact anywhere.
+- **The monitor's delay** for the stopping command: 10-31 ms; over all 3699 commands of the 16
+  bags, medians 11-21 ms per case and at most 32 ms, as in `stopping`.
+
+The box 1.0 m beyond the field (seen: when the scans first put four of its points in the field,
+that is when the robot had come near enough; then the speed at that moment, and the time from
+it to the first zero):
+
+| Case | Seen [ms] | v then [m/s] | First zero [ms] | STOPs | Least gap [m] | The goal |
+|---|---|---|---|---|---|---|
+| `open_floor_tall_beyond_1` | 1044 | 0.73 | -13 | 1 | 0.375 | succeeded |
+| `open_floor_low_beyond_1` | 1059 | 0.76 | 65 | 1 | 0.304 | succeeded |
+| `aisle_tall_beyond_1` | never | - | - | 0 | 0.305 | cancelled after 15 s |
+| `aisle_low_beyond_1` | 3028 | 0.25 | 29 | 1 | 0.265 | cancelled after 15 s |
+| `open_floor_tall_beyond_2` | 1062 | 0.70 | -4 | 1 | 0.396 | succeeded |
+| `open_floor_low_beyond_2` | never by the scan count | 0.69 | 40 | 1 | 0.368 | cancelled after 15 s |
+| `aisle_tall_beyond_2` | 2601 | 0.34 | 64 | 2 | 0.269 | cancelled after 15 s |
+| `aisle_low_beyond_2` | 2998 | 0.25 | 48 | 4 | 0.246 | cancelled after 15 s |
+
+- No contact: the least gap was 0.246 m. Nav2 saw the box too (its costmaps read the same
+  scans) and slowed down before the monitor had to act: on the open floor to 0.69-0.76 m/s, in
+  the aisle to 0.25-0.34 m/s. On the open floor the monitor then stopped the robot once, and Nav2
+  planned round the box and reached the goal in three of the four cases. In aisle 4 the box
+  leaves about 0.6 m on each side, too little for the robot with its inflation, so Nav2 stopped in
+  front of it and the tool cancelled the goal after 15 s; once (`aisle_tall_beyond_1`) Nav2
+  stopped 0.305 m short of the box by itself, with no STOP at all.
+- "Never by the scan count" (`open_floor_low_beyond_2`): the monitor stopped the robot 40 ms
+  after the box's face entered the field by ground truth, before four of the scan points did by
+  the tool's count, which moves the points with ground truth instead of the EKF.
+
+**The final code, once more.** The tool's last change, the placement check by the band at the
+moment the box appeared, came after the runs above had started, so both cases ran again on a fresh
+launch (2026-12-12, one run each, RTF 0.998): `stopping --runs 1` passed 33 of 33 checks,
+`dropped_box` 29 of 29. `stopping`: reactions -54 to +20 ms, gaps 0.202-0.336 m; the -54 ms was
+`reverse_0.3_tall_1`, whose command came 74 ms before the entry, 2.2 cm of early sight at 0.3 m/s.
+`forward_1.0_low_1` took 14 ms this time, against 46 and 54 ms above: a command came 6 ms before
+the entry, when four of the box's points were already in the field, while above the command before
+the entry came 16-18 ms before it, just too early. `dropped_box`: reactions 80-137 ms inside, gaps
+0.159-0.241 m, the least gap 0.105 m, each box in its place's band when it appeared. The monitor's
+delay was at most 32 ms.
+
+**See it** (plan S8b): `safety_scenarios dropped_box --speed 1.0` runs the four open-floor cases;
+add `--hold 30` to look at each box in RViz before it goes. These runs were headless, so here is
+what the bag of `open_floor_tall_inside_1` shows, in sim time from the moment the box appeared:
+
+| Time [ms] | What |
+|---|---|
+| 0 | The robot drives east along y 6.0 at 1.00 m/s, Nav2's command in the `fast` band. The box appears 0.98 m ahead of `base_footprint`, its face 0.018 m inside the field |
+| 45 | The front-left lidar's scan arrives with 62 of the box's points inside the field (the puck's next scan shows it too) |
+| 46 | Nav2's next command reaches the monitor on `cmd_vel_mux` |
+| 67 | The monitor sends zero for it on `cmd_vel` and publishes STOP `velocity_fields` |
+| 815 | The robot stands, 0.40 m further on, 0.257 m from the box |
+| 906 | DO_NOTHING: Nav2, which sees the box in its costmap, has slowed its command to 0.30 m/s, band `slow`, and the box stands 0.577 m from the centre, just outside that field's 0.55 m |
+| 906-1300 | Nav2's command ramps down and turns left; the robot creeps 0.027 m forward at up to 0.13 m/s |
+| 1955 | Nav2 turns the robot in place, left at up to 1.0 rad/s (band `rotate`), to drive round the box. 37 degrees round, its front-right corner comes nearest: 0.151 m, the least gap |
+
 ### Test bodies: gz_world
 
 `gz_world.World('warehouse')` reaches the running world through Gazebo's own services, with the
@@ -1699,6 +2040,8 @@ world.wait_until_ready()                     # the model list, once Gazebo answe
 world.create('test_body_post', gz_world.post_sdf('test_body_post', 0.035, 0.20), 16.4, 6.0)
 world.set_pose('test_body_post', 16.0, 6.4)
 world.remove('test_body_post')
+# A box 0.40 x 0.40 m and 1.70 m tall, made under the floor until it is needed (stage S8b)
+world.create('test_body_box', gz_world.box_sdf('test_body_box', 0.40, 1.70), 0.0, 0.0, z=-10.0)
 ```
 
 What it does, and why (measured with Gazebo Harmonic and Jazzy's gz-transport, stage S7):
@@ -1717,7 +2060,7 @@ What it does, and why (measured with Gazebo Harmonic and Jazzy's gz-transport, s
   the physics engine does not, so a body never pushes the robot. With a collision, the post at
   90° would overlap the left wheel, whose collision sphere reaches 0.275 m out. `set_pose()`
   moves static models too.
-- **Names.** Every body a scenario makes is called `test_body_...`; `coverage` removes those an
-  interrupted run left behind before it starts, and says so.
+- **Names.** Every body a scenario makes is called `test_body_...`; each case that makes bodies
+  removes those an interrupted run left behind before it starts, and says so.
 - **The partition.** gz-transport finds the simulation through `GZ_PARTITION`, so the tool needs
   the simulation's (an unset one is a partition too, the default).

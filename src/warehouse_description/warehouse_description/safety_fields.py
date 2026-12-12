@@ -148,8 +148,14 @@ def _number(value, what):
     return float(value)
 
 
-def _bands(fields, path):
-    """Return the Bands of velocity_fields, in the order of velocity_polygons."""
+def parse_bands(fields, path):
+    """
+    Return the Bands of velocity_fields, in the order of velocity_polygons.
+
+    ``fields`` is the velocity_fields section as a dict: from nav2_params.yaml here, or the
+    running monitor's parameters (safety_scenarios), with each band's points as the one string
+    Nav2 takes. ``path`` names the source in error messages.
+    """
     names = fields.get('velocity_polygons')
     if not names:
         raise ValueError(f'{path}: collision_monitor has no velocity_fields.velocity_polygons')
@@ -224,7 +230,7 @@ def read_nav2(path):
         if not (isinstance(values, list) and len(values) == 3):
             raise ValueError(f'{path}: velocity_smoother {key} must be a list [x, y, theta]')
         limits[key] = [_number(value, f'{path}: velocity_smoother {key}') for value in values]
-    return Monitor(bands=_bands(fields, path), min_points=min_points,
+    return Monitor(bands=parse_bands(fields, path), min_points=min_points,
                    sources=_sources(monitor, path),
                    nav2_linear=(limits['min_velocity'][0], limits['max_velocity'][0]),
                    nav2_angular=(limits['min_velocity'][2], limits['max_velocity'][2]))

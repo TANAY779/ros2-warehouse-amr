@@ -23,6 +23,10 @@ Usage::
         [--height low|tall] [--empty] [--hold SECONDS] [--world warehouse]
     ros2 run warehouse_system_tests safety_scenarios turn_in_place [--bearing DEG ...]
         [--height low|tall] [--hold SECONDS] [--world warehouse]
+    ros2 run warehouse_system_tests safety_scenarios stopping [--speed M_S ...]
+        [--height low|tall] [--runs N] [--hold SECONDS] [--world warehouse]
+    ros2 run warehouse_system_tests safety_scenarios dropped_box [--speed 1.0|0.5]
+        [--height low|tall] [--appear inside|beyond] [--runs N] [--world warehouse]
     ros2 run warehouse_system_tests safety_scenarios --list
 
 A test tool for the simulation, like nav_benchmark: it reads Gazebo's ground truth, so it is
@@ -30,10 +34,10 @@ never part of the robot stack (plan P2-D11, P3-D21). Each case records its own b
 (``ros2 bag record --use-sim-time`` into DIR/<case>; coverage and turn_in_place one per
 placement, in that folder), runs, stops the recorder and is judged from the bag, with a [PASS]
 or [FAIL] line per limit; the run ends with one line per case, and DIR/results.json keeps the
-numbers. CASES holds the cases: mux_override (stage S5), coverage (S7) and turn_in_place (S8a);
-stage S8b adds stopping and dropped_box (plan §3.4). Test bodies are made, moved and removed in
-Gazebo through gz_world.py, so the tool must run with the simulation's GZ_PARTITION as well as
-its ROS_DOMAIN_ID.
+numbers. CASES holds the cases: mux_override (stage S5), coverage (S7), turn_in_place (S8a),
+stopping and dropped_box (S8b). Test bodies are made, moved and removed in Gazebo through
+gz_world.py, so the tool must run with the simulation's GZ_PARTITION as well as its
+ROS_DOMAIN_ID.
 
 **mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back. With
 ``sim.launch.py world:=warehouse navigation:=true`` running and the robot standing:
@@ -100,11 +104,70 @@ Before the first placement the tool checks that no point of the newest scans lie
 0.48 m circle, and afterwards it removes the post and sends one more zero command, so the
 monitor is left at DO_NOTHING. ``--hold`` keeps each post standing after its recording.
 
+**stopping** (stage S8b): does the collision monitor stop a robot that drives straight at a box,
+in time and short of it? With ``sim.launch.py world:=warehouse navigation:=true x:=16 y:=6
+yaw:=0`` running and the robot standing on open floor:
+
+1. Two boxes, 0.40 x 0.40 m, are made under the floor: one 1.70 m tall (a person) and one
+   0.20 m tall (below the puck's plane, so only the corner lidars see it). Like the posts they
+   have no collision: the lidars see them, physics does not.
+2. Each case starts where the robot stood at the start: Nav2 drives it back there. The box goes
+   straight ahead (behind, for reverse), as far as the run-up needs: the field's reach past the
+   outline, plus v^2 / (2 x 0.8 m/s^2, the base's acceleration), plus 1 s at the speed, plus
+   0.1 m. The floor the drive crosses must be clear in the newest scans.
+3. One zero command resets the monitor's state, as in turn_in_place. Then the tool commands the
+   speed on cmd_vel_teleop at 20 Hz in sim time, until the robot has stood for 0.5 s, then
+   zeros for 0.5 s. A robot the monitor did not stop would drive through the box, so the tool
+   sends zeros at once if the outline at the ground-truth pose reaches it.
+4. Four speeds, each the top of its band: 0.3 m/s (slow), 0.5 (aisle), 1.0 (fast) and -0.3
+   (reverse); two boxes; two runs: 16 cases, each with its own bag
+   (DIR/stopping/<forward|reverse>_<speed>_<height>_<run>).
+
+Pass, from each bag (plan S8b), with ground truth as the judge:
+
+- at most 0.25 s of sim time from the box entering the active field to the first zero on
+  cmd_vel. The active field is the polygon of the band of the newest command on cmd_vel_mux,
+  because the monitor picks its field by its input command. The moment of entry is the first
+  at which the box overlaps that polygon at the ground-truth pose, narrowed down to 0.1 ms
+  between two poses;
+- the zero is the monitor's: a STOP 'velocity_fields' state message comes with it, its input
+  (the command on cmd_vel_mux with the same stamp) is not zero, and no STOP names
+  'invalid source';
+- no contact: the outline stays clear of the box at every pose;
+- a gap of at least 0.02 m from the outline to the box once the robot stands.
+
+The reaction has two parts, both reported: the wait for the monitor's next input command
+(0-50 ms at 20 Hz) and the monitor's own delay, from a command on cmd_vel_mux to the command
+with the same stamp on cmd_vel (it waits for the newest transform: 10-40 ms). A static box needs
+no new scan: the monitor moves the points of each newest scan to where the robot is now
+(base_shift_correction), so the box enters the field as the robot drives.
+
+**dropped_box** (stage S8b): during a Nav2 goal a box appears in the robot's way, as a carton
+that falls from a shelf or a person who steps out. With the same launch:
+
+1. Two places (DROP_PLACES): the open floor, east along y 6.0 from x 13.2 to 20.4, where Nav2
+   drives 1.0 m/s in the fast band; and aisle 4, north along x 10.9 from y 2.0 to pick_4_05,
+   where the speed zone holds it at 0.5 m/s, the top of the aisle band. Nav2 drives the robot
+   to the place's start, then the tool sends the goal.
+2. Once the robot drives straight (|ω| at most 0.1 rad/s, heading within 0.15 rad of the
+   goal's) at 95 % of the place's speed or more, in the place's band and window, the box
+   appears with its near face 0.02 m inside the active field's front edge, or 1.0 m beyond it.
+   The robot's pose for this is the newest ground truth moved on to the current sim time, plus
+   2 ms: Gazebo moves the box at its next step.
+3. The tool watches for 5 s (inside) or 15 s (beyond), or until the goal ends or the outline
+   reaches the box, and then cancels the goal if it still runs.
+
+Pass (plan S8b): inside, the same four checks as stopping, with the reaction counted from the
+moment the box appeared: it is in the field at once, so the reaction also holds the wait for a
+scan that shows it (up to one lidar period, reported as "seen"). Beyond: no contact only, as
+Nav2 may replan round the box or the monitor may stop the robot. In both, the bag must show the
+box where it was meant to be, within 0.03 m of the planned depth.
+
 **Clocks.** The node runs on sim time, because its commands must carry the base's clock (plan
 R1); like drive_route it pays for every /clock message, about 0.3 of a core. Waits for ROS
 (answers, the recorder) are in wall-clock seconds, the goal's timeout in sim time. A Gazebo
-call blocks the node, which meanwhile handles no /clock, so turn_in_place spins it for 0.1 s
-after each call (catch_up()) before it stamps a command or starts a wait in sim time.
+call blocks the node, which meanwhile handles no /clock, so the cases spin it for 0.1 s after
+each call (catch_up()) before they stamp a command or start a wait in sim time.
 
 **Ctrl-C** (or SIGTERM): the first stops the case where it is: the goal is cancelled, the
 recorder stopped, and the tool exits with 130; a second one leaves at once, but the recorder is
@@ -112,7 +175,7 @@ still stopped, so the bag stays readable.
 
 Exit codes: 0 every case passes; 1 a case fails or cannot run (Nav2 not ready, the recorder did
 not start, the robot never drove fast enough, Gazebo did not answer, the monitor did not go back
-to DO_NOTHING); 2 a usage error; 130 Ctrl-C.
+to DO_NOTHING, the floor a drive needs is not clear); 2 a usage error; 130 Ctrl-C.
 """
 
 import argparse
@@ -151,6 +214,7 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import LaserScan
 from warehouse_description import robot_config
+from warehouse_description import safety_fields
 from warehouse_system_tests import bags
 from warehouse_system_tests import gz_world
 from warehouse_system_tests import navigation_eval
@@ -161,6 +225,9 @@ from warehouse_system_tests.nav_benchmark import CtrlC
 from warehouse_system_tests.nav_benchmark import describe_error
 from warehouse_system_tests.nav_benchmark import goal_timeout
 from warehouse_system_tests.nav_benchmark import STATUS_NAMES
+from warehouse_system_tests.navigation_eval import point_in
+from warehouse_system_tests.navigation_eval import to_robot
+from warehouse_system_tests.navigation_eval import to_world
 from warehouse_system_tests.route_driver import registry_path
 import yaml
 
@@ -199,6 +266,7 @@ MIN_POINTS = 8                   # twice the collision monitor's min_points (4)
 POST_NEAR = 0.10                 # m from the post's centre: a point there is the post's
 SELF_HIT_MARGIN = 0.01           # m round the outline: a point within it is the robot's own
 STAND_SPEED = 0.01               # m/s by ground truth: the robot stands
+STAND_RATE = 0.01                # rad/s by ground truth: and does not turn
 SETTLE_TIME = 0.5                # s of sim time after a post appears or moves, before recording
 RECORD_TIME = 1.0                # s of sim time recorded per placement, after the recorder starts
 EMPTY_TIME = 10.0                # s of sim time recorded by --empty (plan S7)
@@ -220,6 +288,72 @@ INVALID_SOURCE = 'invalid source'    # the polygon name of a STOP for a late sca
 # 80-81); this keeps a few more, so no message waits while the tool is busy.
 STATE_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.VOLATILE)
+
+# stopping and dropped_box (plan S8b, section 3.4): a box in the robot's way.
+BOX_SIZE = 0.40                  # m: the box is square in plan view
+BOX_HEIGHTS = {'tall': 1.70, 'low': 0.20}   # m: a pedestrian, and a low box under the puck's
+#                                  plane that only the corner lidars see
+# Where a box waits between cases: under the floor, out of every scan. Moving it into place is
+# one set_pose, which Gazebo carries out at its next step, so the moment it appears is the
+# moment it is asked for.
+BOX_PARKED = (0.0, 0.0, -10.0)
+BOX_NEAR = 0.05                  # m from the box's outline: a scan point there is the box's
+REACTION_LIMIT = 0.25            # s: the box in the active field to the first zero on cmd_vel
+GAP_LIMIT = 0.02                 # m from the outline to the box once the robot stands (plan S8b)
+STOP_SPEEDS = (0.3, 0.5, 1.0, -0.3)   # m/s: the top speeds of slow, aisle, fast and reverse
+STOP_RUNS = 2                    # runs of each stopping case (plan S8b)
+STEADY_TIME = 1.0                # s at the commanded speed before the box reaches the field
+RUN_UP_MARGIN = 0.10             # m of run-up on top
+CORRIDOR_MARGIN = 0.30           # m: the floor checked beyond the box and beside the field
+MOVING_SHARE = 0.5               # of the commanded speed: from here on the robot is driving
+STAND_HOLD = 0.5                 # s of sim time standing before a drive ends
+ZERO_TIME = 0.5                  # s of zero commands after a drive, as after a key release
+DRIVE_SLACK = 3.0                # s of sim time a drive may take beyond its run-up
+END_TIME = 0.5                   # s of sim time recorded after a case's last command
+STAND_WAIT = 10.0                # s of sim time for the robot to stand after a goal
+HOME_TOLERANCE = 0.15            # m and rad: this near the start pose, no goal is sent there
+ENTRY_RESOLUTION = 1e-4          # s: how exactly the moment of field entry is worked out
+# dropped_box: where the box appears, and when.
+DROP_INSIDE = 0.02               # m: the box's near face this far inside the field (plan S8b)
+DROP_BEYOND = 1.0                # m: or this far beyond the field's front edge
+DROP_WHERE = ('inside', 'beyond')
+DEPTH_TOLERANCE = 0.03           # m: how far the box may land from where it was meant to
+TRIGGER_SHARE = 0.95             # of the place's speed, by ground truth (as mux_override)
+STRAIGHT_RATE = 0.1              # rad/s: the most the command may turn when the box appears
+STRAIGHT_HEADING = 0.15          # rad: the most the heading may differ from the drive's
+DROP_LEAD = 0.002                # s from the request to the box standing: a step or two
+WATCH_TIME = {'inside': 5.0, 'beyond': 15.0}   # s of sim time watched after the box appears
+
+
+@dataclass(frozen=True)
+class DropPlace:
+    """
+    Where dropped_box drives: Nav2 takes the robot from ``start`` to ``goal`` at ``speed``.
+
+    The box appears while the robot's centre is inside ``window`` (x0, x1, y0, y1 in the map
+    frame), driving straight towards the goal. ``goal`` is (x, y, yaw) or a location's name.
+    """
+
+    name: str
+    speed: float      # m/s: what Nav2 drives there, the top speed or the zone's cap
+    start: tuple
+    goal: object
+    window: tuple
+    text: str
+
+
+# The two places of plan section 3.4 (layout.yaml): the open floor east of the racks, where Nav2
+# drives its top speed of 1.0 m/s, and aisle 4's south block, where the speed zone caps it at
+# 0.5 m/s. Each window ends early enough that a box 1.0 m beyond the field still stands on the
+# same open stretch, before the goal.
+DROP_PLACES = {
+    1.0: DropPlace('open_floor', 1.0, (13.2, 6.0, 0.0), (20.4, 6.0, 0.0),
+                   (14.5, 16.5, 5.6, 6.4),
+                   'the open floor, east along y 6.0 from x 13.2 to 20.4'),
+    0.5: DropPlace('aisle', 0.5, (10.9, 2.0, math.pi / 2.0), 'pick_4_05',
+                   (10.6, 11.2, 4.0, 5.2),
+                   'aisle 4, north along x 10.9 from y 2.0 to pick_4_05'),
+}
 
 # Waiting, in wall-clock seconds.
 READY_WAIT = 60.0                # for Nav2, AMCL, twist_mux and the monitor
@@ -346,6 +480,8 @@ class Scenarios(Node):
         # watch_monitor() on.
         self.monitor_states = []
         self._monitor_subscription = None
+        self.newest_mux = None           # the newest command on cmd_vel_mux (watch_commands)
+        self._mux_subscription = None
         # Every wait returns at least every SPIN_STEP, on the steady clock, so a Ctrl-C is seen
         # even while the simulation stands.
         self.create_timer(SPIN_STEP, lambda: None, clock=Clock(clock_type=ClockType.STEADY_TIME))
@@ -410,6 +546,38 @@ class Scenarios(Node):
             self.check_clock()
             return self.now_s() >= end
         self.spin_until(passed, seconds * 20.0 + CLOCK_TIMEOUT)
+
+    def refresh(self):
+        """
+        Handle the messages waiting now, without waiting for more.
+
+        After a few milliseconds of work without spinning, a few /clock messages wait (1000 a
+        second): this brings now() and the newest ground truth up to date before a moment is
+        taken.
+        """
+        for _ in range(100):
+            rclpy.spin_once(self, timeout_sec=0.0)
+
+    def standing(self):
+        """
+        Return True if ground truth shows the robot standing: neither driving nor turning.
+
+        A goal ends once the pose is within the goal checker's tolerance, which the robot may
+        reach while it still turns; braking at 3 rad/s^2 it then turns a few degrees more
+        (stage S8b's first run placed a box 7.6 degrees off the line the robot drove).
+        """
+        return (self.speed() < STAND_SPEED
+                and abs(self.truth.twist.twist.angular.z) < STAND_RATE)
+
+    def wait_standing(self, timeout=STAND_WAIT):
+        """Spin until ground truth shows the robot standing; False after ``timeout`` (sim s)."""
+        end = self.now_s() + timeout
+
+        def standing_or_late():
+            self.check_clock()
+            return self.standing() or self.now_s() >= end
+        self.spin_until(standing_or_late, timeout * 20.0 + CLOCK_TIMEOUT)
+        return self.standing()
 
     # Readiness.
 
@@ -495,6 +663,44 @@ class Scenarios(Node):
                                ANSWER_WAIT):
             raise CaseError(f'nothing publishes {self.prefix}{STATE_TOPIC}: is the collision '
                             'monitor running with its state_topic?')
+
+    def watch_commands(self):
+        """
+        Subscribe to cmd_vel_mux, the collision monitor's input, and keep the newest command.
+
+        The monitor picks its field by that command, so the newest one tells which field is
+        active. Best effort matches twist_mux's publisher whatever its reliability.
+        """
+        if self._mux_subscription is None:
+            self._mux_subscription = self.create_subscription(
+                TwistStamped, 'cmd_vel_mux', lambda message: setattr(self, 'newest_mux', message),
+                qos_profile_sensor_data)
+
+    def monitor_bands(self):
+        """
+        Return (the running monitor's bands as safety_fields.Band, its min_points).
+
+        Read from the node, not from the file: the fields the judges use are those the monitor
+        acts on (check H10 compares the two by hand). CaseError if it does not answer.
+        """
+        polygon = FIELDS_POLYGON
+        top = self.parameters(MONITOR_NODE, [f'{polygon}.velocity_polygons',
+                                             f'{polygon}.min_points'])
+        names = top.get(f'{polygon}.velocity_polygons')
+        if not names:
+            raise CaseError(f'{self.prefix}{MONITOR_NODE} did not give its '
+                            f'{polygon}.velocity_polygons')
+        keys = ('points', 'linear_min', 'linear_max', 'theta_min', 'theta_max')
+        values = self.parameters(MONITOR_NODE, [f'{polygon}.{name}.{key}'
+                                                for name in names for key in keys])
+        fields = {'velocity_polygons': list(names)}
+        for name in names:
+            fields[name] = {key: values.get(f'{polygon}.{name}.{key}') for key in keys}
+        try:
+            bands = safety_fields.parse_bands(fields, f'{self.prefix}{MONITOR_NODE}')
+        except ValueError as error:
+            raise CaseError(str(error)) from None
+        return bands, int(top.get(f'{polygon}.min_points') or 0)
 
     def _scans_arrive(self):
         if not self.spin_until(lambda: all(self._scans_seen.values()), ANSWER_WAIT):
@@ -646,6 +852,77 @@ class Scenarios(Node):
         if not self.spin_until(result.done, CANCEL_WAIT, interruptible=False):
             print(f'warning: the goal had not ended {CANCEL_WAIT:g} s after the cancel request',
                   file=sys.stderr)
+
+    def go_to(self, pose, what):
+        """
+        Drive to ``pose`` (x, y, yaw in the map frame) with a Nav2 goal; return how it went.
+
+        Ground truth's frame is the map frame (layout.yaml), so a pose read from ground truth
+        can be a goal. Nothing is sent when the robot stands within HOME_TOLERANCE of the pose
+        already. A goal that does not succeed is tried once more (the goal end may turn back and
+        forth until the progress checker fails, the accepted goal-end behaviour); CaseError if
+        the second fails as well.
+        """
+        x, y, yaw = self.pose2d()
+        if (math.dist((x, y), pose[:2]) <= HOME_TOLERANCE
+                and abs(rh.wrap_angle(yaw - pose[2])) <= HOME_TOLERANCE
+                and self.standing()):
+            return 'there already'
+        status = ''
+        for attempt in (1, 2):
+            started = self.now_s()
+            result_future = self.send_goal(*pose)
+            timeout = goal_timeout(math.dist(self.position(), pose[:2]))
+
+            def done():
+                self.check_clock()
+                return result_future.done() or self.now_s() - started > timeout
+            self.spin_until(done, timeout * 3 + 60.0)
+            if not result_future.done():
+                self.cancel_goal()
+                raise CaseError(f'{what}: Nav2 had not reached ({pose[0]:.2f}, {pose[1]:.2f}) '
+                                f'after {timeout:.0f} s of sim time: cancelled')
+            self.goal_handle = None
+            status = STATUS_NAMES.get(result_future.result().status, 'UNKNOWN')
+            if status == 'SUCCEEDED':
+                self.wait_standing()
+                return f'Nav2 drove there in {self.now_s() - started:.1f} s' + \
+                    (' (second goal)' if attempt == 2 else '')
+            print(f'  {what}: the goal ended {status}; once more')
+        raise CaseError(f'{what}: Nav2 did not reach ({pose[0]:.2f}, {pose[1]:.2f}): {status}')
+
+    def reset_monitor(self):
+        """
+        Send one zero command on cmd_vel_teleop and see the monitor at DO_NOTHING; return how.
+
+        The monitor publishes its state only when the acting polygon's name changes
+        (collision_monitor_node.cpp 510-513). After a STOP the zero command must bring a
+        DO_NOTHING message. When the state is not known (no message since the tool started, or
+        DO_NOTHING last), no message within RESET_WAIT means it was at DO_NOTHING already: the
+        caller has checked that the field is clear. A STOP after the zero command means the
+        field is not clear or a scan is late: CaseError, as when a STOP stays.
+        """
+        self.catch_up()                        # the zero command carries the current sim time
+        known = self.monitor_states[-1] if self.monitor_states else None
+        count = len(self.monitor_states)
+        sent = self.publish_teleop()
+        end = self.now_s() + RESET_WAIT
+
+        def answered():
+            self.check_clock()
+            return len(self.monitor_states) > count or self.now_s() >= end
+        self.spin_until(answered, RESET_WAIT * 20.0 + CLOCK_TIMEOUT)
+        new = self.monitor_states[count:]
+        if new and new[0][1] != CollisionMonitorState.DO_NOTHING:
+            raise CaseError(f'the monitor answered the zero command with '
+                            f'{navigation_eval.state_text(new[0])}: the field is not clear, or '
+                            'a scan is late')
+        if new:
+            return f'DO_NOTHING {new[0][0] - sent:.3f} s after the zero command'
+        if known is not None and known[1] != CollisionMonitorState.DO_NOTHING:
+            raise CaseError(f'no DO_NOTHING within {RESET_WAIT:g} s of the zero command: the '
+                            f'monitor stays {navigation_eval.state_text(known)}')
+        return 'no state message: the monitor was at DO_NOTHING already'
 
 
 # ----------------------------------------------------------------------------- mux_override
@@ -802,6 +1079,56 @@ class MuxOverride:
         ]
 
 
+# ----------------------------------------------------------------------------- the world
+
+
+def newest_points(node, robot):
+    """Yield (lidar name, x, y) for each point of each lidar's newest scan, in base_footprint."""
+    for lidar in robot.lidars:
+        scan = node.newest_scans.get(lidar.topic)
+        if scan is None:
+            continue
+        xs, ys = lidar.to_base(scan.ranges, scan.angle_min, scan.angle_increment)
+        for x, y in zip(xs, ys):
+            yield lidar.name, x, y
+
+
+def open_world(world_name, result):
+    """
+    Return (World, its models) once Gazebo answers, after removing test bodies left behind.
+
+    An interrupted run may leave a test body standing, and it would change every case after it
+    (plan R3-16): the case notes each one it removes.
+    """
+    world = gz_world.World(world_name)
+    try:
+        own = world.wait_until_ready()
+        leftovers = [name for name in own if name.startswith(gz_world.TEST_BODY_PREFIX)]
+        for name in leftovers:
+            world.remove(name)
+        if leftovers:
+            result.info.append(f'removed {len(leftovers)} test bodies an earlier run left '
+                               f'behind: {", ".join(leftovers)}')
+            own = world.models()
+    except gz_world.GzError as error:
+        raise CaseError(str(error)) from None
+    return world, own
+
+
+def check_models(world, own, result):
+    """Add the check that Gazebo's model list is the world's own again."""
+    try:
+        models = world.models()
+    except gz_world.GzError as failure:
+        raise CaseError(str(failure)) from None
+    extra = sorted(set(models) - set(own))
+    missing = sorted(set(own) - set(models))
+    result.checks.append(Check(
+        "Gazebo's model list is back to the world's own models", models == own,
+        f'{len(models)} models' + (f'; extra {", ".join(extra)}' if extra else '') +
+        (f'; missing {", ".join(missing)}' if missing else '')))
+
+
 # ----------------------------------------------------------------------------- coverage
 
 
@@ -922,18 +1249,7 @@ class Coverage:
         """Run the case with ``node`` (Scenarios); the bags go into the folder ``bag``."""
         result = CaseResult(self.name, bag=bag)
         circle = self.robot.rotation_circle_radius
-        world = gz_world.World(self.world_name)
-        try:
-            own = world.wait_until_ready()
-            leftovers = [name for name in own if name.startswith(gz_world.TEST_BODY_PREFIX)]
-            for name in leftovers:
-                world.remove(name)
-            if leftovers:
-                result.info.append(f'removed {len(leftovers)} test bodies an earlier run left '
-                                   f'behind: {", ".join(leftovers)}')
-                own = world.models()
-        except gz_world.GzError as error:
-            raise CaseError(str(error)) from None
+        world, own = open_world(self.world_name, result)
         if node.speed() > STAND_SPEED:
             raise CaseError(f'the robot drives {node.speed():.2f} m/s: coverage needs it '
                             'standing (no goal, no teleop)')
@@ -949,16 +1265,7 @@ class Coverage:
         else:
             for height in self.heights:
                 self._posts(node, world, result, bag, own, height, (x, y, yaw))
-        try:
-            models = world.models()
-        except gz_world.GzError as error:
-            raise CaseError(str(error)) from None
-        extra = sorted(set(models) - set(own))
-        missing = sorted(set(own) - set(models))
-        result.checks.append(Check(
-            "Gazebo's model list is back to the world's own models", models == own,
-            f'{len(models)} models' + (f'; extra {", ".join(extra)}' if extra else '') +
-            (f'; missing {", ".join(missing)}' if missing else '')))
+        check_models(world, own, result)
         return result
 
     def _posts(self, node, world, result, folder, own, height, robot_pose):
@@ -1093,18 +1400,7 @@ class TurnInPlace:
         """Run the placements with ``node`` (Scenarios); the bags go into the folder ``folder``."""
         result = CaseResult(self.name, bag=folder)
         circle = self.robot.rotation_circle_radius
-        world = gz_world.World(self.world_name)
-        try:
-            own = world.wait_until_ready()
-            leftovers = [name for name in own if name.startswith(gz_world.TEST_BODY_PREFIX)]
-            for name in leftovers:
-                world.remove(name)
-            if leftovers:
-                result.info.append(f'removed {len(leftovers)} test bodies an earlier run left '
-                                   f'behind: {", ".join(leftovers)}')
-                own = world.models()
-        except gz_world.GzError as error:
-            raise CaseError(str(error)) from None
+        world, own = open_world(self.world_name, result)
         if node.speed() > STAND_SPEED:
             raise CaseError(f'the robot drives {node.speed():.2f} m/s: turn_in_place needs it '
                             'standing (no goal, no teleop)')
@@ -1141,7 +1437,8 @@ class TurnInPlace:
                     self._placement(node, world, result, folder, own, bearing, height)
             # Leave the world and the monitor as they were.
             self._remove_post(world)
-            result.info.append(f'after the last placement, one zero command: {self._reset(node)}')
+            result.info.append('after the last placement, one zero command: '
+                               f'{node.reset_monitor()}')
         except (CaseError, gz_world.GzError) as failure:
             error = str(failure)
         finally:
@@ -1150,16 +1447,7 @@ class TurnInPlace:
                     self._remove_post(world)
                 except gz_world.GzError as failure:
                     print(f'warning: {self.post} stays in the world: {failure}', file=sys.stderr)
-        try:
-            models = world.models()
-        except gz_world.GzError as failure:
-            raise CaseError(str(failure)) from None
-        extra = sorted(set(models) - set(own))
-        missing = sorted(set(own) - set(models))
-        result.checks.append(Check(
-            "Gazebo's model list is back to the world's own models", models == own,
-            f'{len(models)} models' + (f'; extra {", ".join(extra)}' if extra else '') +
-            (f'; missing {", ".join(missing)}' if missing else '')))
+        check_models(world, own, result)
         placements = result.numbers['placements']
         result.info.append(f'{sum(p["passed"] for p in placements)} of {len(placements)} '
                            'placements pass')
@@ -1171,65 +1459,19 @@ class TurnInPlace:
             world.remove(self.post)
             self.post = None
 
-    def _newest_points(self, node):
-        """Yield (lidar name, x, y) for each point of each lidar's newest scan.
-
-        The points are in base_footprint.
-        """
-        for lidar in self.robot.lidars:
-            scan = node.newest_scans.get(lidar.topic)
-            if scan is None:
-                continue
-            xs, ys = lidar.to_base(scan.ranges, scan.angle_min, scan.angle_increment)
-            for x, y in zip(xs, ys):
-                yield lidar.name, x, y
-
     def _circle_points(self, node):
         """Return how many points of the newest scans lie within the circle."""
         circle = self.robot.rotation_circle_radius
-        return sum(1 for _, x, y in self._newest_points(node) if math.hypot(x, y) <= circle)
+        return sum(1 for _, x, y in newest_points(node, self.robot) if math.hypot(x, y) <= circle)
 
     def _post_points(self, node, post):
         """Return the most points of the post within the circle in one lidar's newest scan."""
         circle = self.robot.rotation_circle_radius
         counts = {}
-        for name, x, y in self._newest_points(node):
+        for name, x, y in newest_points(node, self.robot):
             if math.hypot(x, y) <= circle and math.dist((x, y), post) <= POST_NEAR:
                 counts[name] = counts.get(name, 0) + 1
         return max(counts.values(), default=0)
-
-    def _reset(self, node):
-        """
-        Send one zero command on cmd_vel_teleop and see the monitor at DO_NOTHING; return how.
-
-        The monitor publishes its state only when the acting polygon's name changes
-        (collision_monitor_node.cpp 510-513). After a placement it is STOP, so the zero command
-        must bring a DO_NOTHING message. Before the first placement the state is unknown: then
-        no message within RESET_WAIT means it was at DO_NOTHING already (run() saw the circle
-        clear). A STOP after the zero command means the field is not clear or a scan is late:
-        CaseError, as when a STOP stays.
-        """
-        node.catch_up()                        # the zero command carries the current sim time
-        known = node.monitor_states[-1] if node.monitor_states else None
-        count = len(node.monitor_states)
-        sent = node.publish_teleop()
-        end = node.now_s() + RESET_WAIT
-
-        def answered():
-            node.check_clock()
-            return len(node.monitor_states) > count or node.now_s() >= end
-        node.spin_until(answered, RESET_WAIT * 20.0 + CLOCK_TIMEOUT)
-        new = node.monitor_states[count:]
-        if new and new[0][1] != CollisionMonitorState.DO_NOTHING:
-            raise CaseError(f'the monitor answered the zero command with '
-                            f'{navigation_eval.state_text(new[0])}: the field is not clear, or '
-                            'a scan is late')
-        if new:
-            return f'DO_NOTHING {new[0][0] - sent:.3f} s after the zero command'
-        if known is not None and known[1] != CollisionMonitorState.DO_NOTHING:
-            raise CaseError(f'no DO_NOTHING within {RESET_WAIT:g} s of the zero command: the '
-                            f'monitor stays {navigation_eval.state_text(known)}')
-        return 'no state message: the monitor was at DO_NOTHING already'
 
     def _turn(self, node):
         """
@@ -1266,7 +1508,7 @@ class TurnInPlace:
         # The bag starts before the reset, so it shows the state go back to DO_NOTHING.
         bag = os.path.join(folder, label)
         node.start_recorder(bag, self.recorded)
-        reset = self._reset(node)
+        reset = node.reset_monitor()
         print(f'    reset: {reset}')
         name = f'{gz_world.TEST_BODY_PREFIX}post_{label}'
         world.create(name, gz_world.post_sdf(name, POST_RADIUS, POST_HEIGHTS[height]), wx, wy)
@@ -1401,7 +1643,800 @@ class TurnInPlace:
             'field_points': sorted(set(during))})
 
 
-CASES = {case.name: case for case in (MuxOverride, Coverage, TurnInPlace)}
+# ----------------------------------------------------------------------------- boxes and fields
+
+
+def box_corners(x, y, yaw, size=BOX_SIZE):
+    """Return the world corners of a square box centred at (x, y) and turned by ``yaw``."""
+    half = size / 2.0
+    return to_world((x, y, yaw), [(half, half), (-half, half), (-half, -half), (half, -half)])
+
+
+def _edges(polygon):
+    """Return a polygon's edges as (start, end) pairs, the last one back to the first."""
+    points = list(polygon)
+    return list(zip(points, points[1:] + points[:1]))
+
+
+def overlap(a, b):
+    """
+    Return True if two convex polygons overlap or touch.
+
+    The separating axis test: two convex polygons are apart exactly when their shadows on the
+    normal of one of their edges do not meet. The fields, the outline and the box are all convex.
+    """
+    for polygon in (a, b):
+        for (x1, y1), (x2, y2) in _edges(polygon):
+            nx, ny = y2 - y1, x1 - x2
+            shadow_a = [nx * x + ny * y for x, y in a]
+            shadow_b = [nx * x + ny * y for x, y in b]
+            if max(shadow_a) < min(shadow_b) or max(shadow_b) < min(shadow_a):
+                return False
+    return True
+
+
+def _segment_distance(point, a, b):
+    """Return the distance from a point to the segment from a to b."""
+    (px, py), (ax, ay), (bx, by) = point, a, b
+    dx, dy = bx - ax, by - ay
+    length = dx * dx + dy * dy
+    t = 0.0 if length == 0.0 else min(max(((px - ax) * dx + (py - ay) * dy) / length, 0.0), 1.0)
+    return math.hypot(px - ax - t * dx, py - ay - t * dy)
+
+
+def polygon_gap(a, b):
+    """Return the distance between two convex polygons [m]: 0 if they overlap or touch."""
+    if overlap(a, b):
+        return 0.0
+    return min(_segment_distance(point, p, q) for one, other in ((a, b), (b, a))
+               for point in one for p, q in _edges(other))
+
+
+def point_gap(polygon, x, y):
+    """Return how far the point (x, y) lies outside a polygon [m]; 0 inside it."""
+    if point_in(polygon, x, y):
+        return 0.0
+    return min(_segment_distance((x, y), p, q) for p, q in _edges(polygon))
+
+
+def depth_in(field_points, box):
+    """
+    Return how far a box reaches into a field along x, the direction of travel [m].
+
+    Both are polygons in the robot's frame. For a box ahead (its centre at x > 0): the field's
+    front edge minus the box's near face; for a box behind, mirrored. Positive means that far
+    inside the field, negative that far short of its edge.
+    """
+    field_x = [x for x, _ in field_points]
+    box_x = [x for x, _ in box]
+    if sum(box_x) > 0.0:
+        return max(field_x) - min(box_x)
+    return max(box_x) - min(field_x)
+
+
+def entry_time(times, start, inside, resolution=ENTRY_RESOLUTION):
+    """
+    Return the first time from ``start`` on at which ``inside(t)`` holds, or None.
+
+    inside() is tried at ``start`` and at each ground-truth time after it (50 Hz: 2 cm apart at
+    1 m/s). Between the last time it fails and the first it holds, bisection on poses
+    interpolated in time narrows the moment down to ``resolution`` seconds.
+    """
+    if inside(start):
+        return start
+    before = start
+    for t in times[times > start]:
+        t = float(t)
+        if inside(t):
+            low, high = before, t
+            while high - low > resolution:
+                middle = (low + high) / 2.0
+                if inside(middle):
+                    high = middle
+                else:
+                    low = middle
+            return high
+        before = t
+    return None
+
+
+def park_boxes(world, heights):
+    """Create one box per height, parked under the floor; return {height: model name}."""
+    boxes = {}
+    for height in heights:
+        name = f'{gz_world.TEST_BODY_PREFIX}box_{height}'
+        world.create(name, gz_world.box_sdf(name, BOX_SIZE, BOX_HEIGHTS[height]), *BOX_PARKED)
+        boxes[height] = name
+    return boxes
+
+
+def remove_boxes(world, boxes):
+    """Remove the boxes again; a box that cannot be removed is reported, not fatal."""
+    for name in boxes.values():
+        try:
+            world.remove(name)
+        except gz_world.GzError as failure:
+            print(f'warning: {name} stays in the world: {failure}', file=sys.stderr)
+
+
+def band_numbers(bands):
+    """Return the bands as plain values for results.json."""
+    return [{'band': band.name, 'linear': list(band.linear), 'angular': list(band.angular),
+             'points': [list(point) for point in band.points]} for band in bands]
+
+
+def measure_stop(bag, namespace, robot, bands, min_points, corners, start, appeared=False):
+    """
+    Measure from a case's bag how the robot stopped at a box (plan S8b); return a dict.
+
+    ``corners`` is the box in the world, ``start`` the sim time from which on it counts: the
+    first drive command (stopping) or the moment the box appeared (dropped_box, ``appeared``).
+    The active field at a moment is the polygon of the band of the newest command on
+    cmd_vel_mux received by then: the monitor picks its field by its input command
+    (collision_monitor_node.cpp 492). Times are sim time, the bag's receive times and the
+    ground truth's stamps.
+
+    - entry: the first moment from ``start`` on at which the box overlaps the active field, the
+      outline at the ground-truth pose (interpolated);
+    - zero: the receive time of the first zero on cmd_vel from ``start`` on, and the trigger:
+      the command on cmd_vel_mux with the same stamp, which the monitor turned into that zero;
+    - the gaps between the outline and the box at each ground-truth pose from ``start`` on, and
+      at the first pose after the zero at which the robot stands;
+    - from the scans: per lidar the box's points in its newest scan before the zero; with
+      ``appeared``, the first moment the newest scans held ``min_points`` of the box's points
+      inside the active field, which is when the monitor can first see the box.
+    """
+    rec = navigation_eval.read_recording(bag, namespace)
+    truth, out = rec.truth, rec.commands['cmd_vel']
+    mux = rec.commands.get('mux')
+    if mux is None:
+        raise navigation_eval.BagError(f'{bag} has no {rec.topics["mux"]} messages')
+    outline = robot.footprint_polygon()
+
+    def pose_at(t):
+        x, y, yaw = truth.at(t)
+        return float(x), float(y), float(yaw)
+
+    def band_at(t):
+        index = int(np.searchsorted(mux.recv, t, side='right')) - 1
+        if index < 0:
+            return None
+        return safety_fields.band_of(bands, float(mux.v[index]), float(mux.w[index]))
+
+    def inside(t):
+        band = band_at(t)
+        return band is not None and overlap(band.points, to_robot(pose_at(t), corners))
+
+    found = {'start': start}
+    band = band_at(start)
+    found['band_at_start'] = band.name if band is not None else None
+    found['depth_at_start'] = (depth_in(band.points, to_robot(pose_at(start), corners))
+                               if band is not None else None)
+    entry = found['entry'] = entry_time(truth.t, start, inside)
+    band = band_at(entry if entry is not None else start)
+    found['band'] = band.name if band is not None else None
+    speed = truth.speed()
+    if entry is not None:
+        found['speed_at_entry'] = float(np.interp(entry, truth.t, speed))
+        found['gap_at_entry'] = polygon_gap(outline, to_robot(pose_at(entry), corners))
+        # Where the box stood from the robot then: straight ahead or behind (y 0) and square
+        # to it (0 degrees) as placed, unless the robot turned after the box was placed.
+        (cx, cy), = to_robot(pose_at(entry), [(sum(x for x, _ in corners) / 4.0,
+                                               sum(y for _, y in corners) / 4.0)])
+        (x0, y0), (x1, y1) = corners[0], corners[1]
+        box_yaw = math.atan2(y0 - y1, x0 - x1)
+        found['box_at_entry'] = (cx, cy, math.degrees(rh.wrap_angle(box_yaw
+                                                                     - pose_at(entry)[2])))
+
+    # The first zero on cmd_vel, and the input the monitor made it of.
+    zeros = np.nonzero(~out.moving & (out.recv >= start))[0]
+    zero = found['zero'] = float(out.recv[zeros[0]]) if len(zeros) else None
+    found['trigger'] = found['trigger_command'] = None
+    if zero is not None:
+        index = {key: i for i, key in enumerate(mux.stamp_key)}.get(out.stamp_key[zeros[0]])
+        if index is not None:
+            found['trigger'] = float(mux.recv[index])
+            found['trigger_command'] = (float(mux.v[index]), float(mux.w[index]))
+            found['monitor_delay'] = zero - found['trigger']
+            if entry is not None:
+                found['command_wait'] = found['trigger'] - entry
+        if entry is not None:
+            found['reaction'] = zero - entry
+    found['delays'] = navigation_eval.monitor_delays(rec)[1]
+    # The monitor's state messages from start on: it publishes one at each change.
+    found['states'] = [state for state in rec.states if state[0] >= start]
+
+    # The gaps: at every pose from start on, and once the robot stands after the zero.
+    after = np.nonzero(truth.t >= start)[0]
+    gaps = [polygon_gap(outline, to_robot((float(truth.x[i]), float(truth.y[i]),
+                                           float(truth.yaw[i])), corners)) for i in after]
+    if gaps:
+        least = int(np.argmin(gaps))
+        found['min_gap'], found['min_gap_time'] = gaps[least], float(truth.t[after[least]])
+    if zero is not None:
+        standing = np.nonzero((truth.t >= zero) & (speed < STAND_SPEED))[0]
+        if len(standing):
+            i = int(standing[0])
+            found['stood'] = float(truth.t[i])
+            found['stand_gap'] = polygon_gap(outline, to_robot(
+                (float(truth.x[i]), float(truth.y[i]), float(truth.yaw[i])), corners))
+            if entry is not None:
+                steps = np.concatenate(([0.0], np.hypot(np.diff(truth.x), np.diff(truth.y))))
+                travelled = np.cumsum(steps)
+                found['stop_distance'] = float(travelled[i] - np.interp(entry, truth.t,
+                                                                        travelled))
+
+    # The scans round the stop.
+    prefix = namespace.rstrip('/') + '/'
+    lidars = {prefix + lidar.topic: lidar for lidar in robot.lidars}
+    until = zero if zero is not None else float(truth.t[-1])
+    newest, seen = {}, {lidar.name: 0 for lidar in robot.lidars}
+    found['detected'] = None
+    for topic, scan, time_ns in bags.read(bag, list(lidars), start_ns=int((start - 0.5) * 1e9),
+                                          end_ns=int((until + 0.05) * 1e9)):
+        lidar = lidars[topic]
+        stamp, received = rh.stamp_to_seconds(scan.header.stamp), time_ns * 1e-9
+        xs, ys = lidar.to_base(scan.ranges, scan.angle_min, scan.angle_increment)
+        on_box = [(wx, wy) for wx, wy in to_world(pose_at(stamp), zip(xs, ys))
+                  if point_gap(corners, wx, wy) <= BOX_NEAR]
+        # As the monitor sees them when the scan arrives: moved to the robot's pose then
+        # (base_shift_correction), in the field of the newest command by then.
+        field_now = band_at(received)
+        in_field = sum(1 for x, y in to_robot(pose_at(received), on_box)
+                       if field_now is not None and point_in(field_now.points, x, y))
+        if received <= until:
+            seen[lidar.name] = len(on_box)
+        if appeared and stamp >= start:
+            newest[lidar.name] = in_field
+            if found['detected'] is None and sum(newest.values()) >= max(min_points, 1):
+                found['detected'] = received
+                found['detected_by'] = dict(newest)
+    found['box_points'] = seen
+    return found
+
+
+def stop_checks(label, found):
+    """
+    Return the four checks of a stop at a box (plan S8b): the reaction, the monitor's STOP,
+    no contact and the gap once standing.
+    """
+    reaction, zero = found.get('reaction'), found.get('zero')
+    if found.get('entry') is None:
+        reaction_text = 'the box never entered the active field'
+    elif zero is None:
+        reaction_text = 'no zero on cmd_vel after the box entered the field'
+    else:
+        reaction_text = (f'{reaction:.3f} s: the trigger command came '
+                         f'{found.get("command_wait", math.nan) * 1000:.0f} ms after the entry, '
+                         f'the zero {found.get("monitor_delay", math.nan) * 1000:.0f} ms after '
+                         'it')
+    stops = [state for state in found['states'] if state[1] == CollisionMonitorState.STOP]
+    first = stops[0] if stops else None
+    invalid = [state for state in stops if state[2] == INVALID_SOURCE]
+    monitor_made_it = found.get('trigger_command') is not None and \
+        any(abs(value) > 1e-6 for value in found['trigger_command'])
+    with_zero = first is not None and zero is not None and abs(first[0] - zero) <= 0.05
+    states = ', '.join(f'{navigation_eval.state_text(state)} at +{state[0] - found["start"]:.3f} s'
+                       for state in found['states']) or 'none'
+    least, stand_gap = found.get('min_gap'), found.get('stand_gap')
+    return [
+        Check(f'{label}: the box in the active field to the first zero on cmd_vel within '
+              f'{REACTION_LIMIT:g} s (sim time)',
+              reaction is not None and reaction <= REACTION_LIMIT, reaction_text),
+        Check(f'{label}: the monitor made the zero: STOP {FIELDS_POLYGON!r} with it, its input '
+              f'not zero, no STOP for {INVALID_SOURCE!r}',
+              first is not None and first[2] == FIELDS_POLYGON and with_zero and monitor_made_it
+              and not invalid, f'the state messages: {states}'),
+        Check(f'{label}: no contact: the outline stays clear of the box (ground truth)',
+              least is not None and least > 0.0,
+              f'{least:.4f} m at the least' if least is not None else 'no ground truth'),
+        Check(f'{label}: a gap of at least {GAP_LIMIT:g} m once the robot stands',
+              stand_gap is not None and stand_gap >= GAP_LIMIT,
+              f'{stand_gap:.4f} m' if stand_gap is not None else 'it never stood after the zero'),
+    ]
+
+
+def case_numbers(found):
+    """Return a stop's numbers for results.json and the table, rounded."""
+    def rounded(key, digits=4):
+        value = found.get(key)
+        return None if value is None else round(value, digits)
+    delays = found['delays']
+    return {
+        'band': found.get('band'), 'band_at_start': found.get('band_at_start'),
+        'depth_at_start_m': rounded('depth_at_start'),
+        'entry_s': rounded('entry'), 'speed_at_entry_mps': rounded('speed_at_entry', 3),
+        'gap_at_entry_m': rounded('gap_at_entry'), 'zero_s': rounded('zero'),
+        'reaction_s': rounded('reaction'), 'command_wait_s': rounded('command_wait'),
+        'monitor_delay_s': rounded('monitor_delay'),
+        'trigger_command': found.get('trigger_command'),
+        'detected_s': rounded('detected'), 'detected_by': found.get('detected_by'),
+        'monitor_delay_median_s': round(float(np.median(delays)), 4) if len(delays) else None,
+        'monitor_delay_max_s': round(float(np.max(delays)), 4) if len(delays) else None,
+        'monitor_delays': len(delays),
+        'states': [[round(state[0], 4), navigation_eval.state_text(state)]
+                   for state in found['states']],
+        'box_at_entry': (None if found.get('box_at_entry') is None
+                         else [round(value, 4) for value in found['box_at_entry']]),
+        'stood_s': rounded('stood'), 'stop_distance_m': rounded('stop_distance'),
+        'stand_gap_m': rounded('stand_gap'), 'min_gap_m': rounded('min_gap'),
+        'box_points': found.get('box_points'),
+    }
+
+
+def _ms(value):
+    return '-' if value is None else f'{value * 1000:.0f}'
+
+
+def _m(value, digits=3):
+    return '-' if value is None else f'{value:.{digits}f}'
+
+
+def print_table(title, rows):
+    """
+    Print one line per case: how fast it stopped, and where.
+
+    The reaction runs from the box in the active field to the first zero on cmd_vel: the wait
+    for the monitor's next input command (which, for a dropped box, holds the wait for a scan
+    that shows it: "seen"), then the monitor's own delay. All times are sim time.
+    """
+    def delays(row):
+        return f'{_ms(row.get("monitor_delay_median_s"))}/{_ms(row.get("monitor_delay_max_s"))}'
+    columns = (   # (heading, cell of a row); the first two left-aligned
+        ('case', lambda row: row['label']),
+        ('band', lambda row: str(row.get('band'))),
+        ('v [m/s]', lambda row: _m(row.get('speed_at_entry_mps'), 2)),
+        ('seen [ms]', lambda row: _ms(row.get('scan_wait_s'))),
+        ('reaction [ms]', lambda row: _ms(row.get('reaction_s'))),
+        ('command [ms]', lambda row: _ms(row.get('command_wait_s'))),
+        ('monitor [ms]', lambda row: _ms(row.get('monitor_delay_s'))),
+        ('med/max [ms]', delays),
+        ('stop [m]', lambda row: _m(row.get('stop_distance_m'), 2)),
+        ('gap [m]', lambda row: _m(row.get('stand_gap_m'))),
+        ('least [m]', lambda row: _m(row.get('min_gap_m'))),
+        ('', lambda row: 'PASS' if row.get('passed') else 'FAIL'),
+    )
+    cells = [[cell(row) for _, cell in columns] for row in rows]
+    widths = [max([len(heading)] + [len(line[i]) for line in cells])
+              for i, (heading, _) in enumerate(columns)]
+
+    def line(values):
+        return '  ' + ' '.join(value.ljust(width) if i < 2 else value.rjust(width)
+                               for i, (value, width) in enumerate(zip(values, widths)))
+    print(f'\n{title}: v is the speed as the box entered the field; med/max the monitor\'s '
+          'delay over the whole case; stop the distance from the entry to standing; gap once '
+          'standing, least the smallest gap at any time (ground truth)')
+    print(line([heading for heading, _ in columns]))
+    print('  ' + '-' * (sum(widths) + len(widths) - 1))
+    for values in cells:
+        print(line(values))
+
+
+class Stopping:
+    """
+    The robot drives straight at a box: the collision monitor must stop it short (S8b).
+
+    Four commanded speeds, each the top of a band (slow, aisle, fast, reverse), at a box 1.70 m
+    tall and one 0.20 m tall, STOP_RUNS runs of each: 16 cases.
+    """
+
+    name = 'stopping'
+    stage = 'S8b'
+    summary = (f'drive at 0.3, 0.5 and 1.0 m/s forward and 0.3 m/s back at a {BOX_SIZE:.2f} m '
+               f'box, 1.70 m and 0.20 m tall, {STOP_RUNS} runs: the field entry to the first '
+               f'zero on cmd_vel within {REACTION_LIMIT:g} s, no contact, a gap of '
+               f'{GAP_LIMIT:g} m')
+    needs_nav2 = True
+
+    def __init__(self, args):
+        self.robot = robot_config.load()       # ValueError: a usage error, before ROS starts
+        self.base = robot_config.load_base(self.robot)
+        drive = rh.diff_drive_parameters()['linear']['x']
+        # How fast the base speeds up (controllers.yaml): teleop commands pass no smoother.
+        self.acceleration = {1: float(drive['max_acceleration']),
+                             -1: -float(drive['max_acceleration_reverse'])}
+        self.world_name = args.world
+        self.hold = args.hold
+        if args.empty:
+            raise ValueError('--empty is for coverage only')
+        speeds = args.speed or list(STOP_SPEEDS)
+        wrong = [speed for speed in speeds if speed == 0.0
+                 or not self.base.min_velocity <= speed <= self.base.max_velocity]
+        if wrong:
+            raise ValueError(f'stopping: --speed {wrong[0]:g} is zero or beyond the base\'s '
+                             f'limits, {self.base.min_velocity:g} to {self.base.max_velocity:g} '
+                             'm/s')
+        self.speeds = list(dict.fromkeys(speeds))
+        self.heights = [name for name in BOX_HEIGHTS if not args.height or name in args.height]
+        if args.runs is not None and args.runs < 1:
+            raise ValueError('--runs must be 1 or more')
+        self.runs = args.runs or STOP_RUNS
+        self.scan_topics = tuple(lidar.topic for lidar in self.robot.lidars)
+        self.recorded = (TRUTH_TOPIC, 'cmd_vel', 'cmd_vel_mux', TELEOP_TOPIC, STATE_TOPIC,
+                         FIELD_TOPIC, *self.scan_topics)
+
+    def run(self, node, folder):
+        """Run the cases with ``node`` (Scenarios); the bags go into the folder ``folder``."""
+        result = CaseResult(self.name, bag=folder)
+        world, own = open_world(self.world_name, result)
+        if node.speed() > STAND_SPEED:
+            raise CaseError(f'the robot drives {node.speed():.2f} m/s: {self.name} needs it '
+                            'standing (no goal, no teleop)')
+        node.watch_monitor()
+        node.watch_commands()
+        bands, min_points = node.monitor_bands()
+        home = node.pose2d()
+        print(f'\n{self.name}: each case starts where the robot stands now, x {home[0]:.2f}, '
+              f'y {home[1]:.2f}, yaw {math.degrees(home[2]):.1f} deg (Nav2 drives it back); a '
+              f'{BOX_SIZE:.2f} m box, ' +
+              ', '.join(f'{name} {BOX_HEIGHTS[name]:.2f} m' for name in self.heights) +
+              f'; speeds {", ".join(f"{speed:+.1f}" for speed in self.speeds)} m/s; '
+              f'{self.runs} run{"s" if self.runs > 1 else ""}')
+        os.makedirs(folder, exist_ok=True)
+        result.numbers.update(home=[round(value, 4) for value in home],
+                              bands=band_numbers(bands), min_points=min_points, cases=[])
+        boxes, error = {}, ''
+        try:
+            boxes = park_boxes(world, self.heights)
+            for run in range(1, self.runs + 1):
+                for height in self.heights:
+                    for speed in self.speeds:
+                        self._case(node, world, result, folder, (bands, min_points), home,
+                                   boxes[height], speed, height, run)
+            print(f'  back to the start: {node.go_to(home, "the end")}')
+        except (CaseError, gz_world.GzError) as failure:
+            error = str(failure)
+        except navigation_eval.BagError as failure:
+            error = f'cannot judge the bag: {failure}'
+        finally:
+            remove_boxes(world, boxes)
+        check_models(world, own, result)
+        cases = result.numbers['cases']
+        result.info.append(f'{sum(case["passed"] for case in cases)} of {len(cases)} cases pass')
+        print_table(f'{self.name}: {len(cases)} cases', cases)
+        result.error = error
+        return result
+
+    def _case(self, node, world, result, folder, monitor, home, box, speed, height, run):
+        """One case: back to the start, the box ahead or behind, the drive; judge the bag."""
+        bands, min_points = monitor
+        direction = 1 if speed > 0.0 else -1
+        label = f'{"forward" if direction > 0 else "reverse"}_{abs(speed):.1f}_{height}_{run}'
+        how = node.go_to(home, f'{label}: back to the start')
+        band = safety_fields.band_of(bands, speed, 0.0)
+        if band is None:
+            raise CaseError(f'{label}: no band of the monitor holds {speed:g} m/s')
+        xs = [x for x, _ in band.points]
+        half_width = max(abs(y) for _, y in band.points)
+        # How far the field reaches past the outline in the direction of travel, then the
+        # run-up: speeding up at the base's acceleration and STEADY_TIME at the speed.
+        reach = (max(xs) if direction > 0 else -min(xs)) - self.robot.half_length
+        distance = (reach + speed ** 2 / (2.0 * self.acceleration[direction])
+                    + abs(speed) * STEADY_TIME + RUN_UP_MARGIN)    # outline to the box
+        x, y, yaw = node.pose2d()
+        along = direction * (self.robot.half_length + distance + BOX_SIZE / 2.0)
+        bx, by = x + along * math.cos(yaw), y + along * math.sin(yaw)
+        corners = box_corners(bx, by, yaw)
+        # The floor the robot and its field cross must be clear in the newest scans.
+        near = self.robot.half_length
+        far = self.robot.half_length + distance + BOX_SIZE + CORRIDOR_MARGIN
+        crowded = sum(1 for _, px, py in newest_points(node, self.robot)
+                      if near <= direction * px <= far
+                      and abs(py) <= half_width + CORRIDOR_MARGIN)
+        side = 'ahead' if direction > 0 else 'behind'
+        if crowded:
+            raise CaseError(f'{label}: {crowded} points of the newest scans lie on the '
+                            f'{far:.1f} m {side} that the drive needs: stopping needs open '
+                            'floor (plan: x:=16 y:=6 yaw:=0)')
+        print(f'  {label}: {how}; {speed:+.1f} m/s selects {band.name}, which reaches '
+              f'{reach:.2f} m past the outline; the box {distance:.2f} m {side} (x {bx:.3f}, '
+              f'y {by:.3f})')
+        world.set_pose(box, bx, by, 0.0, yaw)
+        node.catch_up()
+        bag = os.path.join(folder, label)
+        node.start_recorder(bag, self.recorded)
+        try:
+            reset = node.reset_monitor()
+            sent, ended = self._drive(node, speed, corners, distance)
+            node.wait_sim(END_TIME)
+        finally:
+            node.stop_recorder(bag)
+        if self.hold > 0.0:
+            print(f'    holding the box for {self.hold:g} s: look at it in RViz')
+            node.spin_until(lambda: False, self.hold)
+        world.set_pose(box, *BOX_PARKED)
+        node.catch_up()
+        start = sent[0][0]
+        found = measure_stop(bag, node.get_namespace(), self.robot, bands, min_points, corners,
+                             start)
+        checks = stop_checks(label, found)
+        result.checks.extend(checks)
+        numbers = case_numbers(found)
+        passed = all(check.passed for check in checks)
+        result.numbers['cases'].append({
+            'label': label, 'speed_mps': speed, 'height': height, 'run': run, 'bag': bag,
+            'box_m': [round(bx, 4), round(by, 4), round(yaw, 4)],
+            'box_distance_m': round(distance, 4), 'reset': reset, 'drive_end': ended,
+            'commands': len(sent), 'start_s': round(start, 4), 'passed': passed, **numbers})
+        seen = ', '.join(f'{name} {count}' for name, count in found['box_points'].items())
+        print(f'    {label}: {"PASS" if passed else "FAIL"} ({ended}; {numbers["band"]}: '
+              f'entry at {_m(numbers["speed_at_entry_mps"], 2)} m/s, first zero '
+              f'{_ms(numbers["reaction_s"])} ms later = command {_ms(numbers["command_wait_s"])}'
+              f' + monitor {_ms(numbers["monitor_delay_s"])} ms; stood '
+              f'{_m(numbers["stop_distance_m"])} m on, gap {_m(numbers["stand_gap_m"])} m; '
+              f'the box\'s points in the last scans: {seen})')
+
+    def _drive(self, node, speed, corners, distance):
+        """
+        Command ``speed`` straight on cmd_vel_teleop at COMMAND_RATE until the robot has stood
+        for STAND_HOLD after driving, then zeros for ZERO_TIME; return ([(stamp, v)], how).
+
+        The box has no collision, so a robot the monitor does not stop would drive through it:
+        once the outline reaches the box at the ground-truth pose, or the drive outlasts its
+        run-up by DRIVE_SLACK, the tool sends zeros at once and says so.
+        """
+        outline = self.robot.footprint_polygon()
+        period = 1.0 / COMMAND_RATE
+        started = node.now_s()
+        direction = 1 if speed > 0.0 else -1
+        limit = (started + abs(speed) / self.acceleration[direction] + distance / abs(speed)
+                 + DRIVE_SLACK)
+        sent, moved, still, ended, zeros_until = [], False, None, None, None
+        truth = None
+        due = started
+        while True:
+            now = node.now_s()
+            if ended is None and node.truth is not truth:
+                truth = node.truth             # judged at each new ground-truth pose (50 Hz)
+                ground = node.speed()
+                moved = moved or ground >= MOVING_SHARE * abs(speed)
+                if moved and ground < STAND_SPEED:
+                    still = now if still is None else still
+                else:
+                    still = None
+                if still is not None and now - still >= STAND_HOLD:
+                    ended = 'stood'
+                elif polygon_gap(outline, to_robot(node.pose2d(), corners)) <= 0.0:
+                    ended = 'the outline reached the box: zeros sent at once'
+                elif now > limit:
+                    ended = f'still driving after {now - started:.1f} s: zeros sent'
+                if ended is not None:
+                    zeros_until = now + ZERO_TIME
+            elif ended is not None and now >= zeros_until:
+                break
+            if now >= due:
+                v = speed if ended is None else 0.0
+                sent.append((node.publish_teleop(v, 0.0), v))
+                due += period
+            if node.ctrl_c.pressed:
+                raise Interrupted
+            node.check_clock()
+            rclpy.spin_once(node, timeout_sec=0.005)
+        return sent, ended
+
+
+class DroppedBox:
+    """
+    During a Nav2 goal a box appears in the robot's way, inside the active field or beyond it.
+
+    Two places (DROP_PLACES: the open floor at 1.0 m/s, aisle 4 at 0.5 m/s), the 1.70 m and the
+    0.20 m box, inside and beyond: 8 cases.
+    """
+
+    name = 'dropped_box'
+    stage = 'S8b'
+    summary = (f'during a goal a {BOX_SIZE:.2f} m box, 1.70 m or 0.20 m tall, appears '
+               f'{DROP_INSIDE:g} m inside the active field (open floor 1.0 m/s, aisle 0.5 m/s): '
+               f'the first zero within {REACTION_LIMIT:g} s, no contact, a gap of '
+               f'{GAP_LIMIT:g} m; or {DROP_BEYOND:g} m beyond it: no contact')
+    needs_nav2 = True
+
+    def __init__(self, args):
+        self.robot = robot_config.load()       # ValueError: a usage error, before ROS starts
+        self.world_name = args.world
+        self.hold = args.hold
+        if args.empty:
+            raise ValueError('--empty is for coverage only')
+        speeds = args.speed or sorted(DROP_PLACES, reverse=True)
+        wrong = [speed for speed in speeds if speed not in DROP_PLACES]
+        if wrong:
+            raise ValueError('dropped_box: --speed must be ' +
+                             ' or '.join(f'{speed:g} ({DROP_PLACES[speed].name})'
+                                         for speed in sorted(DROP_PLACES, reverse=True)) +
+                             f', not {wrong[0]:g}')
+        self.places = [DROP_PLACES[speed] for speed in dict.fromkeys(speeds)]
+        self.goals = {place.name: (load_location(place.goal) if isinstance(place.goal, str)
+                                   else place.goal) for place in self.places}
+        self.heights = [name for name in BOX_HEIGHTS if not args.height or name in args.height]
+        self.where = list(dict.fromkeys(args.appear or DROP_WHERE))
+        if args.runs is not None and args.runs < 1:
+            raise ValueError('--runs must be 1 or more')
+        self.runs = args.runs or 1
+        self.scan_topics = tuple(lidar.topic for lidar in self.robot.lidars)
+        self.recorded = (TRUTH_TOPIC, 'cmd_vel', 'cmd_vel_mux', 'cmd_vel_smoothed', TELEOP_TOPIC,
+                         STATE_TOPIC, FIELD_TOPIC, 'navigate_to_pose/_action/status', 'plan',
+                         *self.scan_topics)
+
+    def run(self, node, folder):
+        """Run the cases with ``node`` (Scenarios); the bags go into the folder ``folder``."""
+        result = CaseResult(self.name, bag=folder)
+        world, own = open_world(self.world_name, result)
+        if node.speed() > STAND_SPEED:
+            raise CaseError(f'the robot drives {node.speed():.2f} m/s: {self.name} needs it '
+                            'standing (no goal, no teleop)')
+        node.watch_monitor()
+        node.watch_commands()
+        bands, min_points = node.monitor_bands()
+        home = node.pose2d()
+        print(f'\n{self.name}: ' + '; '.join(f'{place.name}: {place.text}'
+                                             for place in self.places) +
+              f'; a {BOX_SIZE:.2f} m box, ' +
+              ', '.join(f'{name} {BOX_HEIGHTS[name]:.2f} m' for name in self.heights) +
+              f', appearing {" or ".join(self.where)}')
+        os.makedirs(folder, exist_ok=True)
+        result.numbers.update(home=[round(value, 4) for value in home],
+                              bands=band_numbers(bands), min_points=min_points, cases=[])
+        boxes, error = {}, ''
+        try:
+            boxes = park_boxes(world, self.heights)
+            for run in range(1, self.runs + 1):
+                for place in self.places:
+                    for height in self.heights:
+                        for where in self.where:
+                            self._case(node, world, result, folder, (bands, min_points),
+                                       place, boxes[height], height, where, run)
+            print(f'  back to where it started: {node.go_to(home, "the end")}')
+        except (CaseError, gz_world.GzError) as failure:
+            error = str(failure)
+        except navigation_eval.BagError as failure:
+            error = f'cannot judge the bag: {failure}'
+        finally:
+            remove_boxes(world, boxes)
+        check_models(world, own, result)
+        cases = result.numbers['cases']
+        result.info.append(f'{sum(case["passed"] for case in cases)} of {len(cases)} cases pass')
+        print_table(f'{self.name}: {len(cases)} cases (beyond: no stop needed, the gaps count)',
+                    cases)
+        result.error = error
+        return result
+
+    def _case(self, node, world, result, folder, monitor, place, box, height, where, run):
+        """One case: to the start, the goal, the box at speed, the watch; judge the bag."""
+        bands, min_points = monitor
+        label = f'{place.name}_{height}_{where}' + (f'_{run}' if self.runs > 1 else '')
+        goal = self.goals[place.name]
+        band = safety_fields.band_of(bands, place.speed, 0.0)
+        if band is None:
+            raise CaseError(f'{label}: no band of the monitor holds {place.speed:g} m/s')
+        how = node.go_to(place.start, f'{label}: to the start')
+        bag = os.path.join(folder, label)
+        node.start_recorder(bag, self.recorded)
+        try:
+            reset = node.reset_monitor()
+            result_future = node.send_goal(*goal)
+            started = node.now_s()
+            timeout = goal_timeout(math.dist(node.position(), goal[:2]))
+            print(f'  {label}: {how}; the goal ({goal[0]:.2f}, {goal[1]:.2f}) accepted at '
+                  f'{started:.3f} s; the box appears once the robot drives '
+                  f'{TRIGGER_SHARE * place.speed:.2f} m/s or more in {band.name}')
+            x0, x1, y0, y1 = place.window
+
+            def driving():
+                command = node.newest_mux
+                if command is None:
+                    return False
+                v, w = command.twist.linear.x, command.twist.angular.z
+                x, y, yaw = node.pose2d()
+                return (x0 <= x <= x1 and y0 <= y <= y1
+                        and node.speed() >= TRIGGER_SHARE * place.speed
+                        and abs(w) <= STRAIGHT_RATE
+                        and abs(rh.wrap_angle(yaw - goal[2])) <= STRAIGHT_HEADING
+                        and safety_fields.band_of(bands, v, w) is band)
+
+            def ready():
+                node.check_clock()
+                return result_future.done() or node.now_s() - started > timeout or driving()
+            node.spin_until(ready, timeout * 3 + 60.0)
+            if not driving():
+                node.cancel_goal()
+                raise CaseError(f'{label}: the robot never drove '
+                                f'{TRIGGER_SHARE * place.speed:.2f} m/s or more straight in the '
+                                f'{band.name} band with its centre in x {x0:g}-{x1:g}, '
+                                f'y {y0:g}-{y1:g}: no box')
+            # The robot's pose when the box appears: the newest ground truth moved on by its
+            # speed to the current sim time (it is up to 20 ms old), plus DROP_LEAD.
+            node.refresh()
+            truth = node.truth
+            x, y, yaw = node.pose2d()
+            v, w = node.speed(), truth.twist.twist.angular.z
+            ahead = node.now_s() - rh.stamp_to_seconds(truth.header.stamp) + DROP_LEAD
+            x, y = x + v * math.cos(yaw) * ahead, y + v * math.sin(yaw) * ahead
+            yaw += w * ahead
+            front = max(px for px, _ in band.points)        # the field's front edge
+            near = front - DROP_INSIDE if where == 'inside' else front + DROP_BEYOND
+            along = near + BOX_SIZE / 2.0
+            bx, by = x + along * math.cos(yaw), y + along * math.sin(yaw)
+            corners = box_corners(bx, by, yaw)
+            appear = node.now_s()          # the box stands from Gazebo's next step on
+            asked = time.monotonic()
+            world.set_pose(box, bx, by, 0.0, yaw)
+            placing = time.monotonic() - asked     # the request and pose/info's confirmation
+            node.catch_up()
+            print(f'    the box appears at {appear:.3f} s, {near:.2f} m ahead of base_footprint '
+                  f'(x {bx:.3f}, y {by:.3f}); the robot at {v:.2f} m/s')
+            # Watch: until the goal ends, WATCH_TIME passes, or the outline reaches the box.
+            outline = self.robot.footprint_polygon()
+            end = appear + WATCH_TIME[where]
+            touched = []
+
+            def watched():
+                node.check_clock()
+                if polygon_gap(outline, to_robot(node.pose2d(), corners)) <= 0.0:
+                    touched.append(node.now_s())
+                    return True
+                return result_future.done() or node.now_s() >= end
+            node.spin_until(watched, WATCH_TIME[where] * 20.0 + CLOCK_TIMEOUT)
+            if result_future.done():
+                response = result_future.result()
+                status = STATUS_NAMES.get(response.status, f'STATUS_{response.status}')
+                node.goal_handle = None
+            else:
+                status = 'cancelled by the tool' + (' (contact)' if touched else '')
+                node.cancel_goal()
+            node.wait_standing()
+            node.wait_sim(END_TIME)
+        finally:
+            node.stop_recorder(bag)
+        if self.hold > 0.0:
+            print(f'    holding the box for {self.hold:g} s: look at it in RViz')
+            node.spin_until(lambda: False, self.hold)
+        world.set_pose(box, *BOX_PARKED)
+        node.catch_up()
+        found = measure_stop(bag, node.get_namespace(), self.robot, bands, min_points, corners,
+                             appear, appeared=True)
+        numbers = case_numbers(found)
+        depth = found['depth_at_start']
+        target = DROP_INSIDE if where == 'inside' else -DROP_BEYOND
+        placed = (depth is not None and abs(depth - target) <= DEPTH_TOLERANCE
+                  and (depth > 0.0) == (where == 'inside'))
+        checks = [Check(
+            f'{label}: the box appeared {abs(target):g} m {"inside" if target > 0 else "beyond"} '
+            f'the {band.name} field (within {DEPTH_TOLERANCE:g} m)',
+            placed and found['band_at_start'] == band.name,
+            f'{depth:+.4f} m into the {found["band_at_start"]} field at the ground-truth pose'
+            if depth is not None else 'no command on cmd_vel_mux before it')]
+        if where == 'inside':
+            checks += stop_checks(label, found)
+        else:
+            least = found.get('min_gap')
+            checks.append(Check(
+                f'{label}: no contact: the outline stays clear of the box (ground truth)',
+                least is not None and least > 0.0,
+                f'{least:.4f} m at the least' if least is not None else 'no ground truth'))
+        result.checks.extend(checks)
+        passed = all(check.passed for check in checks)
+        scan_wait = (None if found.get('detected') is None else found['detected'] - appear)
+        result.numbers['cases'].append({
+            'label': label, 'place': place.name, 'speed_mps': place.speed, 'height': height,
+            'where': where, 'run': run, 'bag': bag, 'appear_s': round(appear, 4),
+            'set_pose_wall_s': round(placing, 3),
+            'box_m': [round(bx, 4), round(by, 4), round(yaw, 4)], 'reset': reset,
+            'goal': [round(value, 4) for value in goal], 'goal_status': status,
+            'scan_wait_s': None if scan_wait is None else round(scan_wait, 4),
+            'passed': passed, **numbers})
+        seen = ', '.join(f'{name} {count}' for name, count in found['box_points'].items())
+        stops = sum(1 for state in found['states'] if state[1] == CollisionMonitorState.STOP)
+        print(f'    {label}: {"PASS" if passed else "FAIL"} (appeared '
+              f'{_m(depth)} m into {found["band_at_start"]}; seen {_ms(scan_wait)} ms later; '
+              f'first zero {_ms(numbers["reaction_s"])} ms after the entry ({numbers["band"]}) = '
+              f'command {_ms(numbers["command_wait_s"])} + monitor '
+              f'{_ms(numbers["monitor_delay_s"])} ms; '
+              f'{stops} STOP; stood with gap {_m(numbers["stand_gap_m"])} m, least '
+              f'{_m(numbers["min_gap_m"])} m; goal {status}; the box\'s points in the last '
+              f'scans: {seen})')
+
+
+CASES = {case.name: case for case in (MuxOverride, Coverage, TurnInPlace, Stopping, DroppedBox)}
 
 
 # ----------------------------------------------------------------------------- the command
@@ -1411,7 +2446,7 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog='safety_scenarios',
         description='Drive the robot into safety situations in Gazebo and judge each case from '
-                    'its own bag (a test tool; mux_override and turn_in_place need '
+                    'its own bag (a test tool; every case but coverage needs '
                     'navigation:=true).',
         epilog='Exit codes: 0 every case passes; 1 a case fails or cannot run; 2 a usage error; '
                '130 Ctrl-C.')
@@ -1427,15 +2462,28 @@ def _parser():
                              'more (default all 8)')
     parser.add_argument('--height', action='append', choices=sorted(POST_HEIGHTS),
                         help='coverage, turn_in_place: only the low (0.20 m) or the tall (1.0 m) '
-                             'post; repeat for both (default both)')
+                             'post; stopping, dropped_box: only the low (0.20 m) or the tall '
+                             '(1.70 m) box; repeat for both (default both)')
+    parser.add_argument('--speed', type=float, action='append', metavar='M_S',
+                        help='stopping: only this commanded speed, m/s, negative for reverse '
+                             '(default 0.3, 0.5, 1.0 and -0.3); dropped_box: only the place '
+                             'of this speed, 1.0 (open floor) or 0.5 (aisle 4) (default both); '
+                             'repeat for more')
+    parser.add_argument('--appear', action='append', choices=DROP_WHERE,
+                        help='dropped_box: only the box 0.02 m inside the active field or the '
+                             'one 1.0 m beyond it (default both)')
+    parser.add_argument('--runs', type=int, metavar='N',
+                        help=f'stopping, dropped_box: runs of each case (default {STOP_RUNS} '
+                             'for stopping, 1 for dropped_box)')
     parser.add_argument('--empty', action='store_true',
                         help='coverage only: no post; stand 10 s and count the points within '
                              'the outline + 0.01 m (self-hits)')
     parser.add_argument('--hold', type=float, default=0.0, metavar='SECONDS',
-                        help='coverage, turn_in_place: keep each post standing this long after '
-                             'its recording, to look at it in RViz (default 0)')
+                        help='coverage, turn_in_place, stopping, dropped_box: keep each '
+                             'post or box standing this long after its recording, to look at '
+                             'it in RViz (default 0)')
     parser.add_argument('--world', default='warehouse',
-                        help="coverage, turn_in_place: Gazebo's world name (default "
+                        help="every case but mux_override: Gazebo's world name (default "
                              '%(default)s)')
     parser.add_argument('--out', metavar='DIR',
                         help='the run folder; each case records DIR/<case> (default: '

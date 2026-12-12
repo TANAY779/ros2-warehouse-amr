@@ -33,7 +33,8 @@ launch, with the robot at its spawn) it does this, in order:
 3. **Starts the recorder**, ``ros2 bag record`` into DIR, under the recording rules of plan
    section 3.6: after Nav2 is active (so it takes each publisher's QoS and gets tf_static) and
    before the robot moves; ``--use-sim-time`` (receive times in sim time, the base's clock);
-   no /clock (1000 messages a second); no scans unless --with-scans. Topics: RECORDED in the
+   no /clock (1000 messages a second); no scans unless --with-scans (then every lidar of
+   robot.yaml: scan, scan_corner_fl, scan_corner_rr). Topics: RECORDED in the
    robot's namespace and /rosout, plus the navigate_to_pose action's status, a hidden topic
    (``--include-hidden-topics``), so that the bag itself holds when each goal ran and how it
    ended. Topics without a publisher yet (cmd_vel_teleop until someone drives by hand,
@@ -117,6 +118,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
+from warehouse_description import robot_config
 from warehouse_system_tests import goal_set
 from warehouse_system_tests import ros_helpers as rh
 
@@ -132,7 +134,6 @@ RECORDED = ('ground_truth/odom', 'odom', 'odom/wheel', 'amcl_pose', 'cmd_vel', '
             'collision_monitor_state', 'plan', 'tf', 'tf_static')
 ACTION_STATUS = 'navigate_to_pose/_action/status'   # hidden: needs --include-hidden-topics
 ROSOUT = '/rosout'
-SCAN = 'scan'                    # only with --with-scans
 RECORDER_NODE = 'nav_benchmark_recorder'
 
 # Waiting, in wall-clock seconds.
@@ -196,6 +197,7 @@ PARAMETERS = {
     'local_costmap/local_costmap': ('filters',),
 }
 BAND_LIMITS = ('linear_min', 'linear_max', 'theta_min', 'theta_max')
+BAND_KEYS = BAND_LIMITS + ('points',)   # points: one string, "[[x, y], ...]", as Nav2 takes it
 
 
 class Interrupted(Exception):
@@ -228,11 +230,16 @@ def goal_timeout(straight):
 
 
 def recorded_topics(namespace, with_scans):
-    """Return the topics the recorder records, as absolute names."""
+    """
+    Return the topics the recorder records, as absolute names.
+
+    With ``with_scans``, every lidar's scans: the topics of robot.yaml's lidars, so that
+    evaluate_navigation can tell which lidar saw what inside a field (revision C has three).
+    """
     prefix = '/' + namespace.strip('/') + '/'
     names = [prefix + name for name in RECORDED + (ACTION_STATUS,)]
     if with_scans:
-        names.append(prefix + SCAN)
+        names += [prefix + lidar.topic for lidar in robot_config.load().lidars]
     return names + [ROSOUT]
 
 
@@ -496,8 +503,9 @@ class Benchmark:
         Read the parameters of PARAMETERS, and the collision monitor's velocity bands.
 
         They go into results.json, so a run says which configuration it measured, and
-        evaluate_navigation names the band of each command the monitor held. A node that does
-        not answer is noted, not fatal.
+        evaluate_navigation names the band of each command the monitor held and, with the
+        band's points, finds what lay inside its field at a STOP. A node that does not answer
+        is noted, not fatal.
         """
         for node, names in PARAMETERS.items():
             self.parameters[node] = self._get(node, names) or {}
@@ -507,10 +515,10 @@ class Benchmark:
             if not info or info.get(f'{polygon}.type') != 'velocity_polygon':
                 continue
             for band in info.get(f'{polygon}.velocity_polygons') or []:
-                limits = self._get(monitor, [f'{polygon}.{band}.{key}' for key in BAND_LIMITS])
+                limits = self._get(monitor, [f'{polygon}.{band}.{key}' for key in BAND_KEYS])
                 if limits:
                     self.bands.append({'polygon': polygon, 'band': band, **{
-                        key: limits.get(f'{polygon}.{band}.{key}') for key in BAND_LIMITS}})
+                        key: limits.get(f'{polygon}.{band}.{key}') for key in BAND_KEYS}})
         print(f'Configuration read from the nodes: {len(self.bands)} velocity bands of the '
               f'collision monitor, smoother feedback '
               f'{self.parameters["velocity_smoother"].get("feedback")}')
@@ -827,7 +835,8 @@ def _parser():
     parser.add_argument('--goal-set', metavar='FILE',
                         help='the goal set (default: the installed warehouse_50.yaml)')
     parser.add_argument('--with-scans', action='store_true',
-                        help='also record the lidar scan (/<namespace>/scan)')
+                        help="also record every lidar's scans (robot.yaml: "
+                             '/<namespace>/scan, scan_corner_fl and scan_corner_rr)')
     parser.add_argument('--namespace', default='robot1',
                         help='the robot (default %(default)s)')
     return parser

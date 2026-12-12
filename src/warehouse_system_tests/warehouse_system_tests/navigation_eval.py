@@ -71,6 +71,16 @@ which it arrived, the clock diff_drive_controller judges command age by.
    filters (nav_benchmark reads each costmap's ``filters`` from stage S6b on). Without that, as
    in Phase 3a, before the masks existed, they are information.
 7. **Load**, from measure_load's samples: the real-time factor and the cores per group.
+8. **The monitor's STOPs, explained** (stage S8b). For each change to STOP while a goal ran:
+   where the robot stood (ground truth), the command the monitor acted on (the newest input
+   before the state message), the band and field that command selects (results.json's copy of
+   the running monitor's bands; for older runs nav2_params.yaml), and what that command itself
+   needs: the outline it sweeps until the robot stands, grown by the stop margin (plan section
+   3.4). With the scans in the bag (nav_benchmark --with-scans), each lidar's newest scan is
+   moved to the robot's pose at the STOP, as the monitor does with base_shift_correction, and
+   its points inside the field are listed with the nearest solid of the layout. A STOP whose
+   points all lie beyond the command's need is a nuisance stop: one field serves a whole band,
+   so it is as large as the band's fastest command needs.
 
 Then a [PASS] or [FAIL] line per limit of the acceptance (plan section 1, 3a-runs and S6b):
 
@@ -109,6 +119,7 @@ from matplotlib.figure import Figure
 from nav2_msgs.msg import CollisionMonitorState
 import numpy as np
 from warehouse_description import robot_config
+from warehouse_description import safety_fields
 from warehouse_layout import model
 from warehouse_layout import occupancy
 from warehouse_layout.rules import RuleResult
@@ -134,6 +145,7 @@ MAX_INTERVAL = 0.15              # s: the longest time one monitor input counts 
 HOLD_REPORT = 2.0                # s: holds longer than this are listed one by one
 HOLD_PLACE = 0.5                 # m: on the plot, holds this close share one label
 PLOT_GAP = 0.25                  # s without a message: the plot's line breaks there
+STOP_SCAN_WINDOW = 0.5           # s before a STOP searched for each lidar's newest scan
 
 STATUS_FINAL = {GoalStatus.STATUS_SUCCEEDED: 'SUCCEEDED', GoalStatus.STATUS_ABORTED: 'FAILED',
                 GoalStatus.STATUS_CANCELED: 'CANCELED'}
@@ -143,6 +155,7 @@ MONITOR_ACTIONS = {CollisionMonitorState.DO_NOTHING: 'DO_NOTHING',
                    CollisionMonitorState.SLOWDOWN: 'SLOWDOWN',
                    CollisionMonitorState.APPROACH: 'APPROACH',
                    CollisionMonitorState.LIMIT: 'LIMIT'}
+INVALID_SOURCE = 'invalid source'    # the polygon name of a STOP for a late scan
 
 # The /rosout events: (key, text in the message, the node that logs it, title in the report).
 # The node is the end of the logger name: robot1.controller_server -> controller_server.
@@ -619,11 +632,165 @@ def count_events(recording, runs):
         run = window_of(runs, recv)
         if run is None:
             continue
-        if polygon == 'invalid source':
+        if polygon == INVALID_SOURCE:
             run.invalid_source += 1
         else:
             run.stops += 1
     return outside
+
+
+# ----------------------------------------------------------------------------- monitor stops
+
+
+def to_world(pose, points):
+    """Return points given in the frame of a robot at ``pose`` (x, y, yaw) in the world."""
+    x0, y0, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(x0 + c * x - s * y, y0 + s * x + c * y) for x, y in points]
+
+
+def to_robot(pose, points):
+    """Return points given in the world in the frame of a robot at ``pose`` (x, y, yaw)."""
+    x0, y0, yaw = pose
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(c * (x - x0) + s * (y - y0), -s * (x - x0) + c * (y - y0)) for x, y in points]
+
+
+def point_in(polygon, x, y):
+    """Return True if the point (x, y) lies inside the polygon (a ray from it crosses an odd
+    number of edges)."""
+    corners = list(polygon)
+    inside = False
+    for (x1, y1), (x2, y2) in zip(corners, corners[1:] + corners[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def monitor_fields(results):
+    """
+    Return (the monitor's bands as safety_fields.Band, where they come from).
+
+    From results.json: nav_benchmark copies them from the running monitor, with the points from
+    stage S8b on. For an older run, from the installed nav2_params.yaml, which may differ from
+    what the run used.
+    """
+    entries = (results or {}).get('collision_monitor_bands') or []
+    if entries and all(isinstance(entry.get('points'), str) for entry in entries):
+        fields = {'velocity_polygons': [entry['band'] for entry in entries]}
+        fields.update({entry['band']: entry for entry in entries})
+        return safety_fields.parse_bands(fields, 'results.json'), 'results.json'
+    path = safety_fields.nav2_params_path()
+    return safety_fields.read_nav2(path).bands, f'{path} (results.json has no points)'
+
+
+@dataclass
+class StopSource:
+    """One lidar's newest scan at a STOP, and its points inside the active field."""
+
+    lidar: str                   # robot.yaml's name, for example lidar_front
+    age: float                   # s from the scan's stamp to the STOP
+    inside: list                 # [(x, y)] in base_footprint at the STOP
+    gap: float                   # m from the outline to the nearest of them
+    needed: int                  # how many of them lie within what the command needs
+    solid: str                   # the layout solid nearest to them ('' if none)
+    solid_distance: float        # m from that solid to the nearest of them
+
+
+@dataclass
+class MonitorStop:
+    """A change of the monitor's state to STOP while a goal ran, and what caused it."""
+
+    run: object                  # the GoalRun
+    time: float                  # the state message's receive time (sim time)
+    duration: object             # s until the state changed again, or None
+    polygon: str
+    pose: tuple                  # (x, y, yaw) by ground truth at the STOP
+    command: object              # (v, w) the monitor acted on, or None
+    band: object                 # the safety_fields.Band it selects, or None
+    need: object                 # robot_config.Extents: the command's sweep + the stop margin
+    sources: list                # a StopSource per lidar (empty without scans in the bag)
+
+
+def explain_stops(recording, runs, results, robot, layout):
+    """
+    Return (a MonitorStop for each change to STOP while a goal ran, where the fields came from).
+
+    The command is the newest input received before the state message: the monitor publishes
+    its state while it handles that input. With scans in the bag, each lidar's newest scan
+    before the STOP is moved from the robot's pose at its stamp to the pose at the STOP (the
+    monitor's base_shift_correction, here with ground truth), and the points inside the field
+    are kept. A point counts as needed when it lies within the extents of the command's own
+    sweep plus the stop margin (robot_config.swept_extents()): a box round the swept outline,
+    so it calls a point needed rather too often than too rarely.
+    """
+    try:
+        bands, source = monitor_fields(results)
+        base = robot_config.load_base(robot)
+    except (OSError, ValueError) as error:
+        return [], f'nowhere: {error}'
+    _, inputs = monitor_input(recording)
+    namespace = recording.topics['cmd_vel'].rsplit('/', 1)[0]
+    lidars = {f'{namespace}/{lidar.topic}': lidar for lidar in robot.lidars
+              if f'{namespace}/{lidar.topic}' in recording.available}
+    truth, states = recording.truth, recording.states
+    stops, previous = [], None
+    for i, (t, action, polygon) in enumerate(states):
+        changed = (action, polygon) != previous
+        previous = (action, polygon)
+        run = window_of(runs, t)
+        if not changed or action != CollisionMonitorState.STOP or run is None:
+            continue
+        later = [state[0] for state in states[i + 1:] if state[1:] != (action, polygon)]
+        pose = tuple(float(value) for value in truth.at(t))
+        command = band = need = None
+        if inputs is not None:
+            newest = int(np.searchsorted(inputs.recv, t, side='right')) - 1
+            if newest >= 0:
+                command = (float(inputs.v[newest]), float(inputs.w[newest]))
+                band = safety_fields.band_of(bands, *command)
+                need = robot.swept_extents(base, *command).grown(robot.safety.stop_margin)
+        sources = []
+        if band is not None and polygon != INVALID_SOURCE and lidars:
+            sources = _stop_sources(recording.path, lidars, truth, (pose, t), robot,
+                                    (band, need), layout)
+        stops.append(MonitorStop(run, t, later[0] - t if later else None, polygon, pose,
+                                 command, band, need, sources))
+    return stops, source
+
+
+def _stop_sources(path, lidars, truth, at, robot, field_need, layout):
+    """
+    Return a StopSource for each lidar whose newest scan before the STOP has points in the field.
+
+    ``at`` is (the pose at the STOP, its time), ``field_need`` (the band, the command's need).
+    """
+    (pose, t), (band, need) = at, field_need
+    newest = {}
+    for topic, scan, _ in bags.read(path, list(lidars), start_ns=int((t - STOP_SCAN_WINDOW) * 1e9),
+                                    end_ns=int(t * 1e9)):
+        newest[topic] = scan                 # in receive order: the last one is the newest
+    sources = []
+    for topic, scan in newest.items():
+        lidar = lidars[topic]
+        stamp = rh.stamp_to_seconds(scan.header.stamp)
+        xs, ys = lidar.to_base(scan.ranges, scan.angle_min, scan.angle_increment)
+        world = to_world(tuple(float(value) for value in truth.at(stamp)), zip(xs, ys))
+        here = to_robot(pose, world)
+        kept = [i for i, (x, y) in enumerate(here) if point_in(band.points, x, y)]
+        if not kept:
+            continue
+        inside = [here[i] for i in kept]
+        needed = sum(1 for x, y in inside
+                     if need.rear <= x <= need.front and abs(y) <= need.half_width)
+        gap = min(math.hypot(max(abs(x) - robot.half_length, 0.0),
+                             max(abs(y) - robot.half_width, 0.0)) for x, y in inside)
+        distance, solid = min(((min(solid.box.distance_to(*world[i]) for i in kept), solid)
+                               for solid in layout.solids),
+                              key=lambda item: item[0], default=(math.inf, None))
+        sources.append(StopSource(lidar.name, t - stamp, inside, gap, needed,
+                                  f'{solid.name} ({solid.kind})' if solid else '', distance))
+    return sources
 
 
 # ----------------------------------------------------------------------------- zones
@@ -770,6 +937,9 @@ class Evaluation:
     load: object                 # measure_load's summary, or None
     bands: list
     layout: object               # the warehouse layout (zones, map name)
+    stops: list                  # MonitorStop: the monitor's STOPs while goals ran, explained
+    stops_from: str              # where the fields for that came from
+    scans: tuple                 # the scan topics in the bag
 
 
 def evaluate(path, namespace='robot1'):
@@ -785,13 +955,18 @@ def evaluate(path, namespace='robot1'):
     robot = robot_config.load()
     layout = model.load(robot=robot)
     delay_input, delays = monitor_delays(recording)
+    stops, stops_from = explain_stops(recording, runs, results, robot, layout)
+    namespace = recording.topics['cmd_vel'].rsplit('/', 1)[0]
+    scans = tuple(f'{namespace}/{lidar.topic}' for lidar in robot.lidars
+                  if f'{namespace}/{lidar.topic}' in recording.available)
     return Evaluation(
         recording=recording, results=results, requested=requested, runs=runs,
         ages=held_ages(recording.commands['cmd_vel']), delay_input=delay_input,
         delays=delays, holds=holds, outside_events=outside,
         zones=zone_metrics(recording, runs, layout, robot), filters=zone_filters(results),
         load=load_numbers(folder),
-        bands=(results or {}).get('collision_monitor_bands') or [], layout=layout)
+        bands=(results or {}).get('collision_monitor_bands') or [], layout=layout,
+        stops=stops, stops_from=stops_from, scans=scans)
 
 
 def _criterion(rule, title, passed, summary, advice):
@@ -988,6 +1163,7 @@ def report(evaluation, results):
     lines += _hold_lines(evaluation)
     lines += _command_lines(evaluation)
     lines += _event_lines(evaluation)
+    lines += _stop_lines(evaluation)
     lines += _zone_lines(evaluation)
     lines += _load_lines(evaluation)
     lines += [str(result) for result in results]
@@ -1158,6 +1334,65 @@ def _event_lines(evaluation):
         lines.append(f'  outside the goals (before the first, between goals, after the last; '
                      f'the recorder also gets the last 10 s of /rosout from before it '
                      f'started): {text}')
+    return lines
+
+
+def _stop_lines(evaluation):
+    lines = ['', f"The monitor's STOPs while goals ran, explained (fields from "
+                 f'{evaluation.stops_from}; poses by ground truth; a lidar\'s points are those '
+                 'of its newest scan, moved to the robot\'s pose at the STOP):']
+    if not evaluation.stops:
+        lines.append('  none')
+        return lines
+    if not evaluation.scans:
+        lines.append('  no scans in the bag (nav_benchmark --with-scans records them): the '
+                     'points cannot be named')
+    for stop in evaluation.stops:
+        x, y, yaw = stop.pose
+        until = (f'for {stop.duration:.2f} s' if stop.duration is not None
+                 else 'until the end of the bag')
+        lines.append(f'  {stop.run.label}: STOP {stop.polygon!r} at {stop.time:.2f} s, {until}; '
+                     f'at x {x:.2f}, y {y:.2f}, heading {math.degrees(yaw):.1f} deg')
+        if stop.command is None:
+            lines.append('    no input command before it')
+            continue
+        v, w = stop.command
+        if stop.band is None:
+            lines.append(f'    command v {v:.3f} m/s, w {w:+.3f} rad/s: in no band')
+            continue
+        xs = [px for px, _ in stop.band.points]
+        ys = [py for _, py in stop.band.points]
+        need = stop.need
+        lines.append(f'    command v {v:.3f} m/s, w {w:+.3f} rad/s: band {stop.band.name}, '
+                     f'field x {min(xs):.2f}..{max(xs):.2f}, y {min(ys):+.2f}..{max(ys):+.2f}; '
+                     f'the command itself needs x {need.rear:.2f}..{need.front:.2f}, |y| up to '
+                     f'{need.half_width:.2f} (its sweep + the stop margin)')
+        if stop.polygon == INVALID_SOURCE:
+            lines.append('    why: a scan was late (older than source_timeout): no obstacle')
+            continue
+        if not evaluation.scans:
+            continue
+        for source in stop.sources:
+            px = [p[0] for p in source.inside]
+            py = [p[1] for p in source.inside]
+            lines.append(f'    {source.lidar}: {len(source.inside)} points in a scan '
+                         f'{source.age * 1000:.0f} ms old, x {min(px):.2f}..{max(px):.2f}, '
+                         f'y {min(py):+.2f}..{max(py):+.2f}, {source.gap:.2f} m from the '
+                         f'outline; nearest solid {source.solid or "none"} '
+                         f'({source.solid_distance:.2f} m); {source.needed} within the need')
+        total = sum(len(source.inside) for source in stop.sources)
+        needed = sum(source.needed for source in stop.sources)
+        if not total:
+            lines.append('    why: no point of the newest scans lies inside the field at the '
+                         'pose by ground truth: an older scan, or odometry off ground truth, '
+                         'put them there for the monitor')
+        elif not needed:
+            lines.append(f'    why: all {total} points lie beyond what this command needs: a '
+                         f'nuisance stop, the field is as large as the band\'s fastest command '
+                         f'({stop.band.linear[1]:g} m/s, {stop.band.angular[1]:g} rad/s) needs')
+        else:
+            lines.append(f'    why: {needed} of {total} points lie within what this command '
+                         'needs: a needed stop')
     return lines
 
 

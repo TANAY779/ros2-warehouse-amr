@@ -51,12 +51,14 @@ def topic_types(path):
         reader.close()
 
 
-def read(path, topics):
+def read(path, topics, start_ns=None, end_ns=None):
     """
     Yield (topic, message, bag time in ns) for every message on ``topics``, oldest first.
 
     Topics the bag does not have are skipped. Messages are deserialized one at a time, so a
-    long bag never has to fit in memory.
+    long bag never has to fit in memory. With ``start_ns`` and ``end_ns`` (bag times) only the
+    messages between them come: the reader seeks to the start, so a few seconds out of a long
+    bag with scans cost little.
     """
     reader = _open(path)
     try:
@@ -65,8 +67,12 @@ def read(path, topics):
         if not types:
             return
         reader.set_filter(rosbag2_py.StorageFilter(topics=sorted(types)))
+        if start_ns is not None:
+            reader.seek(int(start_ns))
         while reader.has_next():
             topic, data, time_ns = reader.read_next()
+            if end_ns is not None and time_ns > end_ns:
+                break
             yield topic, deserialize_message(data, types[topic]), time_ns
     finally:
         reader.close()

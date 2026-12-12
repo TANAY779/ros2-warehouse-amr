@@ -59,6 +59,7 @@ Usage::
     world.create('test_post', gz_world.post_sdf('test_post', 0.035, 0.20), 16.4, 6.0)
     world.set_pose('test_post', 16.0, 6.4)
     world.remove('test_post')
+    world.create('test_box', gz_world.box_sdf('test_box', 0.40, 1.70), 0.0, 0.0, z=-10.0)
 """
 
 import math
@@ -100,6 +101,23 @@ def post_sdf(name, radius, height, rgba=(0.80, 0.10, 0.10, 1.0)):
             f'<pose>0 0 {height / 2.0:g} 0 0 0</pose>'
             f'<geometry><cylinder><radius>{radius:g}</radius><length>{height:g}</length>'
             f'</cylinder></geometry>'
+            f'<material><ambient>{colour}</ambient><diffuse>{colour}</diffuse></material>'
+            f'</visual></link></model></sdf>')
+
+
+def box_sdf(name, size, height, rgba=(0.85, 0.55, 0.10, 1.0)):
+    """
+    Return the SDF of a box: static and visual only, ``size`` x ``size`` in plan view.
+
+    Its frame is the centre of its base, on the floor, as post_sdf()'s: create() and set_pose()
+    put it at z = 0 unless told otherwise. The safety scenarios use a 0.40 m box, 1.70 m tall (a
+    pedestrian) or 0.20 m (a low obstacle only the corner lidars see).
+    """
+    colour = ' '.join(f'{channel:g}' for channel in rgba)
+    return (f'<sdf version="1.9"><model name="{name}"><static>true</static>'
+            f'<link name="link"><visual name="visual">'
+            f'<pose>0 0 {height / 2.0:g} 0 0 0</pose>'
+            f'<geometry><box><size>{size:g} {size:g} {height:g}</size></box></geometry>'
             f'<material><ambient>{colour}</ambient><diffuse>{colour}</diffuse></material>'
             f'</visual></link></model></sdf>')
 
