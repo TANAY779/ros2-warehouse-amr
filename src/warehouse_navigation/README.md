@@ -582,7 +582,10 @@ robot still stands at the packing counter for up to 19 s at a time. The numbers 
 after, and that open point, are in the
 [`warehouse_system_tests` README](../warehouse_system_tests/README.md#measured-after-the-stall-fix).
 
-**Short stops in the `fast` band** (stage S8b). Since stage S7 the monitor stops the robot 3-5
+#### Short stops in the `fast` band
+
+Stage S8b explained them, and stage S8c tried option (c) against them
+([below](#option-c-tried-and-measured-stage-s8c)). Since stage S7 the monitor stops the robot 3-5
 times in each run of goals 1-20, for 0.06-0.46 s, nearly always at the same goals: 12, 14, 16 and
 19. With every lidar's scans in the bag, `evaluate_navigation` names the points behind each STOP
 ([measured](../warehouse_system_tests/README.md#measured-with-the-stops-explained-stage-s8b)).
@@ -593,21 +596,79 @@ what the command itself needs: its own sweep until the robot stands, plus the 5 
 ahead. So these are nuisance stops. One field serves the whole band, sized for its fastest
 command, 1.0 m/s while turning at 1.0 rad/s, and Nav2 drives these stretches slower and
 straighter. They cost no goal, and the robot drives on at once. Plan §3.4 makes splitting a band
-the tuning step only if such stops cost goals, so the fields stay as they are. Whether to change
-anything is the owner's decision. The options; none was tried, and the 6 and 7 of 8 come from
-checking the recorded points against the smaller fields offline:
+the tuning step only if such stops cost goals, so S8b left the fields as they were and gave the
+decision to the owner. The options as S8b listed them; the 6 and 7 of 8 come from checking the
+recorded points against the smaller fields offline. Stage S8c tried (c) on the robot, and the
+7 of 8 proved wrong:
 
 | Option | What changes | Of the 8 STOPs | What it costs |
 |---|---|---|---|
-| (a) Accept them | Nothing; S9 keeps counting them (plan R3-8) | none removed | A stop of up to 0.5 s a few times in 20 goals |
+| (a) Accept them, **chosen** (2026-12-12, after S8c) | Nothing; S9 keeps counting them (plan R3-8) | none removed | A stop of up to 0.5 s a few times in 20 goals |
 | (b) Split `fast` by speed | A band for 0.50-0.75 m/s, its field 0.81 m ahead and 0.49 m to each side; 0.75-1.00 m/s keeps today's field | 6 removed, not goal 16's (0.85 m/s) | A seventh band, and `stopping` and `dropped_box` again for it |
-| (c) Split `fast` by turn rate (plan §3.4) | A band for 0.50-1.00 m/s at \|ω\| ≤ 0.2 rad/s, its field 0.97 m ahead and 0.34 m to each side; the turning commands keep today's field | 7 removed, not S7's goal 14 (ω -0.40) | As (b) |
+| (c) Split `fast` by turn rate (plan §3.4), **tried and measured in S8c, taken back** | A band for 0.50-1.00 m/s at \|ω\| ≤ 0.2 rad/s, its field 0.97 m ahead and 0.34 m to each side; the turning commands keep today's field | 7 removed by the offline check, not S7's goal 14 (ω -0.40); **none removed on the robot** ([below](#option-c-tried-and-measured-stage-s8c)) | As (b) |
 | (d) RPP slows earlier near obstacles | A larger `cost_scaling_dist` (0.7 m now), so near walls the commands fall into `aisle` | not checked | Slower past every wall; retunes Phase 3a's controller |
 | (e) Paths further from walls | A larger inflation for the planner | not checked | Less room in narrow places; the masks' planning margins follow it |
 | (f) Fields shaped like the sweep | Each field follows the swept outline instead of a rectangle, so its far corners are cut | not checked; it helps where the points lie in a far corner | More polygon points to derive and check by hand |
 
 Options (b), (c) and (f) make a field smaller for some commands, so each would need the bands
 that drive measured again with `stopping` and `dropped_box`, as S8b did.
+
+#### Option (c), tried and measured (stage S8c)
+
+On 2026-12-12 the owner asked for the best option, and (c) was tried: it removed the most STOPs
+in the offline check (7 of 8), and it is plan §3.4's own split. A seventh band, `straight`, took
+0.50-1.00 m/s at |ω| ≤ 0.2 rad/s, after `aisle` and before `fast`, with the points
+`[[0.97, 0.34], [0.97, -0.34], [-0.37, -0.34], [-0.37, 0.34]]`. Turning so little, the corners
+swing out only 0.04 m in the sweep, so the sides could stand 0.34 m out instead of `fast`'s
+0.55 m. `safety_fields` printed its need: front 0.965, rear -0.369, sides 0.332 m (at 1.0 m/s
+turning 0.2 rad/s), so the spare was 0.005, 0.001 and 0.008 m.
+
+**It was safe.** Every safety case passed with it, on fresh launches: `stopping` 16 of 16 (the
+1.0 m/s drives in `straight`: the first zero 10-54 ms after the box entered the field, the robot
+0.257-0.306 m from the box), `dropped_box --runs 2` 16 of 16 (inside cases 35-155 ms, the least
+gap 0.102 m, no contact), `turn_in_place` 16 of 16, `coverage` 16 of 16, a turning check 14 of
+14, and 6884 fields in the scenario bags with 0 mismatches
+([measured](../warehouse_system_tests/README.md#trial-a-straight-band-stage-s8c)).
+
+**It did not reduce the stops.** All of them were nuisance stops, as before:
+
+| Runs, each on a fresh launch | Goals 1-20: STOPs per run | Goals 21-40: STOPs |
+|---|---|---|
+| S7 to S8b, six bands (ten runs of goals 1-20, one of goals 21-40) | 3-5 | 1 (goal 40) |
+| S8c, seven bands (two runs of goals 1-20, one of goals 21-40) | 4 and 3 | 0 |
+| S8c's second check, seven bands (one run of goals 1-20) | 4 | - |
+
+The 0 in goals 21-40 is one run, and one run proves nothing.
+
+**Why it could not help.** Goals 12, 16 and 19 lie close to a solid face: goal 12 0.89 m from the
+west wall, goal 19 0.84 m, goal 16 0.56 m from pilaster 3 of the north wall. Nav2 drives straight
+at the face at 0.55-0.85 m/s. Any band that serves 1.0 m/s must reach at least
+0.32 + 0.25 + 0.333 + 0.05 = 0.953 m ahead, turning or not: that is the stopping length straight
+ahead at 1.0 m/s (plan §2.6). So `straight` could only be 0.03 m shorter than `fast`. The robot
+drove those 0.03 m further, the face entered the shorter field, and the same stop came a moment
+later: at goals 12 and 19 the robot stood 0.04-0.06 m further west than at any STOP there
+before, and the points lay 0.91-0.97 m ahead, at `straight`'s far end. Goal 14's STOPs came
+while turning at -0.40 rad/s, in `fast`, which the split does not touch.
+
+**Why S8b's estimate was wrong.** S8b's offline check put the recorded points into the smaller
+field at the pose where `fast` had stopped the robot, and found 7 of 8 STOPs gone. But with a
+smaller field the robot does not stop at that pose: it drives on towards the wall, and the wall
+enters the smaller field too. The check froze the robot at the old STOP pose. An offline
+estimate has to replay the robot's continued approach past that pose; option (b)'s 6 of 8 above
+came from the same frozen check.
+
+**The decision** (2026-12-12; the owner delegated the choice): go back to S8b's six bands, that
+is option (a), and accept the short stops. Plan §3.4 adds a split only when it fixes something,
+and this one fixed nothing measurable. One band fewer is also simpler to explain, to check
+(`safety_fields`, H10) and to keep in step across the docs. The trial is kept as this record (its
+range and points above are all it changed); the shipped fields are the six bands in the table above.
+
+**Not tried, for Phase 4:**
+
+- (b) a band for 0.50-0.75 m/s reaching 0.81 m ahead. It would cover goals 12 and 19 (0.55-0.60
+  m/s at the STOP), not goal 16 (0.78-0.85 m/s).
+- (d) a slower approach to goals near walls, so the commands there fall into `aisle`. That needs
+  changes to RPP or the velocity smoother, which are frozen in Phase 3b.
 
 ### Keep-out and speed zones
 

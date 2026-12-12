@@ -543,8 +543,9 @@ again to suit a run, because runs compare only on the same goals: if an input ch
 with `--out`, compare, and keep the committed set unless the owner decides otherwise.
 
 **Which goals each stage drives** (plan S3b): S3b goals 1-10 (the baseline below), S4 and S6b
-1-20, S8b 21-40, and the acceptance runs (3a-runs and S9) all 50. Goals 21-50 are first driven
-in 3a-runs, and no Phase 3b stage drives goals 41-50 before S9, so each part's acceptance includes
+1-20, S8b 21-40, the S8c trial 1-20 twice and 21-40 once
+([below](#trial-a-straight-band-stage-s8c)), and the acceptance runs (3a-runs and S9) all 50.
+Goals 21-50 are first driven in 3a-runs, and no Phase 3b stage drives goals 41-50 before S9, so each part's acceptance includes
 goals that part was not tuned on.
 
 **The repeat rule** (plan P3-D30): no decision rests on one run, because one drive's largest AMCL
@@ -1496,7 +1497,54 @@ STOP; "needs ahead" is how far the command's own sweep, plus the 5 cm, reaches a
   a split the tuning step only if these stops cost goals, and they cost none, so the fields stay
   as they are. The
   [`warehouse_navigation` README](../warehouse_navigation/README.md#the-safety-fields) lists the
-  options.
+  options. Stage S8c then tried the split by |ω| on the robot, and it changed no count
+  ([below](#trial-a-straight-band-stage-s8c)).
+
+### Trial: a straight band (stage S8c)
+
+On 2026-12-12 stage S8c tried option (c) of the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#option-c-tried-and-measured-stage-s8c):
+a seventh band, `straight`, for 0.50-1.00 m/s turning at most 0.2 rad/s, tried after `aisle` and
+before `fast`, its field 0.97 m ahead and 0.34 m to each side. It was safe, but it did not reduce
+the STOPs, so it was taken back. **The shipped fields are S8b's six bands, so S8b's tables (above
+and in [Safety scenarios](#safety-scenarios)) remain the reference.** The numbers below are a
+record of the trial only.
+
+Safety, on fresh launches (headless, 1 ms step, the performance profile, the robot at x 16, y 6):
+
+- `stopping`: 65 of 65 checks, 16 of 16 cases. The four 1.0 m/s drives selected `straight`. The
+  first zero came 10-54 ms after the box entered the field, and the robot stood 0.257-0.306 m
+  from the box (S8b in `fast`: -6 to +54 ms, 0.296-0.356 m). The field ends 0.03 m nearer, so
+  the robot stands about that much nearer.
+- `dropped_box --runs 2`: 57 of 57 checks, 16 of 16 cases. The eight inside cases reacted in
+  35-155 ms (S8b: 67-142 ms) and stood 0.142-0.245 m from the box; the least gap at any time was
+  0.102 m, after the stop. No contact in any case.
+- `turn_in_place` 65 of 65 (STOP 11-32 ms after the first command), `coverage` 17 of 17, H10
+  passed on two launches. In every scenario bag, and in a check that sent 14 commands on
+  `cmd_vel_teleop`, the monitor published 6884 fields, each the field of the band that holds the
+  newest command: 0 mismatches.
+- A second check on its own launch gave the same picture: `stopping` 16 of 16 (1.0 m/s: -7 to
+  +55 ms, gaps 0.256-0.326 m), `dropped_box --runs 2` 16 of 16 (inside 65-134 ms, least gap
+  0.100 m, no contact).
+
+The goal runs, with the scans, then `evaluate_navigation --allowed-failures 1`. Each S8c run
+reached 20 of 20 goals and printed `9 of 9 navigation checks pass`:
+
+| Runs | Goals | STOPs per run | Where, and the band |
+|---|---|---|---|
+| S7 to S8b, ten runs | 1-20 | 3-5 | goals 12, 14, 16 and 19, all in `fast` |
+| S8b, repeat | 21-40 | 1 | goal 40, in `fast` |
+| S8c, run 1 | 1-20 | 4 | goals 12, 16, 19 in `straight`; goal 14 in `fast` |
+| S8c, run 2 | 1-20 | 3 | goals 16, 19 in `straight`; goal 14 in `fast` |
+| S8c | 21-40 | 0 | - |
+| S8c, second check | 1-20 | 4 | goals 12, 16, 19 in `straight`; goal 16 again in `aisle` (0.35 m/s) |
+
+All 11 S8c STOPs were nuisance stops: no point lay within what the command needed. In
+`straight` the points lay 0.91-0.97 m ahead, the new field's far end, on the same west wall and
+pilaster 3 as before. One run of goals 21-40 with no STOP cannot show that the split removed
+goal 40's. Why the split could not help is in the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#option-c-tried-and-measured-stage-s8c).
+The trial's outputs are kept outside the repository, with the change itself as a patch.
 
 ## Safety scenarios
 

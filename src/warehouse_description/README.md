@@ -367,7 +367,10 @@ is the same. Its precision is about 1 mm: with 1 ms steps, two of the needs in t
 1 mm (`fast`'s rear to -0.370 and `catch_all`'s sides to 0.871), and `catch_all`'s front by
 0.6 mm (1.1835). So the spares under 1 mm, at the rear of
 `aisle` and `fast` and at the sides of `fast`, are within the model's precision. Those two rear
-needs are little more than the outline's own rear plus the margin, 0.32 + 0.05 m.
+needs are little more than the outline's own rear plus the margin, 0.32 + 0.05 m. More commands
+per band change little (checked on 2026-12-12, stage S8c): with 41 x 41 commands instead of
+7 x 7, every need stays within 0.2 mm except `catch_all`'s front, which grows by 1.9 mm to
+1.1848 m. That is still 5 mm inside its 1.19 m polygon.
 
 `safety_fields` reads `nav2_params.yaml` from `warehouse_navigation`'s share directory, but this
 package cannot declare a dependency on `warehouse_navigation`, which depends on this one: colcon
