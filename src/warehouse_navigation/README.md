@@ -1037,8 +1037,9 @@ ten Nav2 servers and the two costmaps.
 
 Within about 20 s of the launch; until then some say `unconfigured [1]` or `inactive [2]`. A
 node that stays there failed to configure or activate: its error is in the launch's output. If
-it prints nothing at all, no `ros2` daemon was running: the command starts one, but lists the
-nodes itself after only 0.5 s, before DDS discovery has named them. Run it again.
+it prints nothing at all, or only some of the nodes (stage S9's first try listed only
+`/map_server`), no `ros2` daemon was running: the command starts one, but lists the nodes itself
+after only 0.5 s, before DDS discovery has named them all. Run it again.
 
 **H2. Footprint, padding and frames.**
 
@@ -1405,7 +1406,16 @@ on two fresh launches with the robot standing at x 16, y 6 and nothing else runn
 started about 20 s after the launch, printed the values above, each `points` string equal to
 `safety_fields`' line. In the goal-end stage (2026-12-06), on a fresh launch set up the same way,
 H10 started about 30 s after the launch printed the values above, `catch_all`'s four bounds
-included, each `points` string again equal to `safety_fields`' line.
+included, each `points` string again equal to `safety_fields`' line. On 2026-12-12 (stage S9,
+Phase 3b's acceptance), H1-H10 ran in a row, as written here, on a fresh launch with the robot
+standing at its spawn and nothing else running, from 26 s after the launch for 6 min 16 s. Each
+printed the values above. H1's first try listed only `/map_server`, the next, 5 s later, the 20
+nodes. H9's three hashes equal `masks --report`'s, whose 9 mask rules pass, and H10's six
+`points` strings equal `safety_fields`' lines. H9 (e) then ran with the demo drive of the Phase 3b
+GIF (spawn, (25.0, 10.25), `pick_4_07`) and printed 11 messages, each `percentage: false`: 0.3 at
+(2.20, 1.77) into the packing area's margin and 0.0 at (8.07, 2.37) out of it; 0.5 and 0.0 three
+times past the south ends of aisles 3 and 4; 0.3 and 0.0 across the staff crossing's corner
+margin; and 0.5 at (11.89, 10.26), into aisle 4's north segment, where the drive ended.
 
 ### Things that look wrong but are not
 

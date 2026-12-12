@@ -284,7 +284,7 @@ odometry on survey drives: on a `nav_benchmark` bag, where the robot follows Nav
 ### map_timelapse
 
 It turns a bag into a GIF, without a screen recorder or a display: a map being built (Phase 2),
-or, with `--nav`, a navigation run (Phase 3a).
+or, with `--nav`, a navigation run (Phase 3a), with the keep-out and speed zones (Phase 3b).
 
 ```bash
 # A map being built. While slam_toolbox maps (localization:=slam) and drive_route drives the survey:
@@ -298,6 +298,9 @@ ros2 run warehouse_system_tests safety_scenarios mux_override --out bags/demo
 ros2 run warehouse_system_tests map_timelapse --nav bags/demo/mux_override docs/media/phase-03a-navigation.gif
 # A benchmark run works the same way:
 ros2 run warehouse_system_tests map_timelapse --nav bags/s3b_baseline /tmp/benchmark.gif
+# The Phase 3b GIF: nav_benchmark drives a goal set of two goals (zones_demo.yaml, below)
+ros2 run warehouse_system_tests nav_benchmark --goal-set zones_demo.yaml --goals 2 --out bags/zones_demo
+ros2 run warehouse_system_tests map_timelapse --nav bags/zones_demo docs/media/phase-03b-zones.gif
 ```
 
 Options of both: `--frames` (default 60, with `--nav` 240), `--width` in pixels (640),
@@ -323,7 +326,8 @@ the bag has it. Each frame shows, from the bottom up:
 
 1. **The saved map** Nav2 ran on, in greys so that it stays in the background: walls mid grey,
    unknown light grey. The default is `warehouse_navigation`'s `maps/warehouse.yaml`, the map
-   `navigation:=true` loads; `--map` names another map file.
+   `navigation:=true` loads; `--map` names another map file. Then **the zones** (stage S9): the
+   six keep-out zones in red, and the ten speed zones in amber (below).
 2. **The footprint trail**: the robot's outline from `robot.yaml` (0.64 x 0.48 m), painted at the
    ground-truth poses up to the frame's moment in the colour of the speed there, from light blue
    (below 0.1 m/s) to dark blue (over 0.8 m/s) in five steps. The speed is ground truth's over
@@ -353,8 +357,48 @@ teleop label. Measured on 2026-11-29: the 20-goal run of stage S5 (`nav_benchmar
 ([below](#phase-3a-acceptance-runs)): 32 s of sim time in 221 frames of 640 x 469 px (of 240,
 because the robot stands before and after its goal), 0.09 MB, 26 s of playback, made in 3 s.
 
-Stage S9 adds the zone layers (keepout zones in red, speed zones in amber): they go between the
-map and the trail, in `NavFrames.background` of `map_timelapse.py`, with their entries in the key.
+**The zones** (stage S9). Between the map and the trail, `--nav` draws the zones of the layout:
+the six keep-out zones (the machinery, the forklift area, the packer walkway and the three dock
+bars' boxes) in red, and the ten speed zones (the staff crossing and the packing area at
+0.3 m/s, the eight pick-aisle segments at 0.5 m/s) in amber. Each zone is its true polygon from
+the installed `layout.yaml`, the polygon `evaluate_navigation` judges against. It is not the mask
+Nav2 reads: the masks reach further, by the margins of the
+[`warehouse_navigation` README](../warehouse_navigation/README.md#keep-out-and-speed-zones).
+Inside a zone the floor gets a light tint of the zone's colour, so walls and racks keep the
+map's grey and the trail and the plan show on top; the edge is 2 px of the full colour. A
+footprint covers the tint where the robot crossed a speed zone. Red and amber are the status
+colours "critical" and "warning" of the reference palette the charts here follow. The key names
+both, with the speed zones' caps, so the colour never carries the meaning alone; it takes a
+second row when one is too narrow for it. `--no-zones` leaves the zones out, for a run from
+before stage S6b, when Nav2 had none: the Phase 3a GIF would otherwise show zones its robot
+never knew.
+
+**The Phase 3b GIF**, `docs/media/phase-03b-zones.gif`, is plan S9's demo: from the spawn to
+(25.0, 10.25), in the corridor between the forklift area and the machinery, then on to
+`pick_4_07` in aisle 4. On 2026-12-12 `nav_benchmark` drove it on a fresh launch (headless, the
+1 ms step, the robot at its spawn) from this goal set, saved as `zones_demo.yaml`:
+
+```yaml
+schema_version: 1
+world: warehouse
+frame_id: map
+seed: 0
+start: {x: 0.0, y: 0.0, yaw: 0.0}                   # the spawn of robot1
+goals:
+  - {index: 1, x: 25.0, y: 10.25, yaw: 0.0}
+  - {index: 2, x: 10.9, y: 12.575, yaw: 1.570796}   # pick_4_07
+```
+
+Both goals succeeded, after 51.9 s and 26.6 s, 44.3 m in all, with no STOP, and
+`evaluate_navigation --allowed-failures 0` printed `9 of 9 navigation checks pass`. The GIF holds
+237 frames of 640 x 489 px (of 240: frames that do not change, with the robot standing, are
+stored once) in 0.14 MB, 25.9 s of playback, made in 3.4 s; rendered twice, it gave the same
+bytes. Watch the trail's colour against the zones. The robot slows to 0.3 m/s before it reaches
+the packing area, because the speed mask reaches 0.80 m beyond a 0.3 m/s zone, and it drives
+the 5.9 m along the area's north edge without entering it. Past the south ends of aisles 3 and
+4 it crosses three 0.5 m/s margins, for 0.5-1.4 s each, and slows to 0.5 m/s in each. It cuts
+the corner of the staff crossing's margin, where it slows from 1.0 to 0.3 m/s in 1.7 s, bends
+north round the forklift area at 1.0 m/s, and goes up aisle 4 at 0.5 m/s, inside the amber.
 
 ### measure_load
 
@@ -1546,12 +1590,116 @@ goal 40's. Why the split could not help is in the
 [`warehouse_navigation` README](../warehouse_navigation/README.md#option-c-tried-and-measured-stage-s8c).
 The trial's outputs are kept outside the repository, with the change itself as a patch.
 
+### Phase 3b acceptance runs (stage S9)
+
+Stage S9 judged Phase 3b against its acceptance (plan section 1) on 2026-12-12, with nothing
+changed but two tools: `safety_scenarios --all` and the zone layers of `map_timelapse --nav`.
+The benchmark ran on a fresh launch (`navigation:=true`, headless, the world file's 1 ms step),
+with the robot at its spawn, the performance power profile, on mains and no other simulation on
+the laptop. `nav_benchmark --goals 50 --with-scans` drove all 50 goals of the frozen set with the
+zones, the corner lidars and S8b's six safety fields, all for the first time on goals 41-50.
+Then `evaluate_navigation` judged the bag with its default share (48 of 50 goals), and
+`evaluate_localization` measured AMCL on the same bag.
+
+| Run | Goals reached | STOPs (all nuisance) | Progress failures | Held command age p99.9 / max | Base timeouts while moving | RTF mean (worst 10 s) | Cores: Gazebo / `nav2_container` / run / rest of the laptop | AMCL error mean / P95 / max | CPU package | Bag |
+|---|---|---|---|---|---|---|---|---|---|---|
+| S9 | 50 of 50 | 6, for 0.04-0.40 s | 2, at the goal end | 0.082 / 0.086 s | 0 | 0.998 (0.946) | 1.38 / 1.36 / 4.43 / 0.29 | 0.027 / 0.053 / 0.084 m | 91 °C mean, 95 °C max | 423 MB |
+| S9 check, quiet laptop | 50 of 50 | 7, for 0.04-0.60 s | 1, at goal 7 | 0.082 / 0.083 s | 0 | 0.998 (0.900) | 1.39 / 1.37 / 4.46 / 0.27 | 0.027 / 0.054 / 0.086 m | 97 °C max | 423 MB |
+
+The run printed `9 of 9 navigation checks pass`. Against the acceptance:
+
+- **Goals:** 50 of 50 succeeded (48 needed), in 1427.3 s of goal time and 698.9 m of driving.
+  By ground truth the robot stopped 0.061 m from its goals on average, at most 0.129 m.
+- **Zones:** no keepout entry. The robot's outline came no nearer than 0.61 m to the forklift
+  area, 0.79 m to a dock bar's box and 0.81 m to the packer walkway. The robot entered nine of
+  the ten speed zones (not aisle 3's south segment), 35 times, and never went over a cap: at most
+  0.30 m/s in the staff crossing and the packing area and 0.50 m/s in the aisles, by command and
+  by ground truth. `speed_limit` carried 111 messages for those 35 entries.
+- **Commands:** the held command age was 0.070 s median, 0.082 s at p99.9 and 0.086 s at most,
+  over 28793 moving commands (limits 0.12 s and 0.15 s). No `Velocity command timed out` while
+  the base held a moving command. The monitor's delay: median 20 ms, p99 31 ms, at most 35 ms.
+- **Load:** RTF 0.998 on average, 0.946 over the worst 10 s (limit 0.95 on average). The run
+  cost 4.43 cores. The rest of the laptop used 0.29 cores on average, but at 19:33, during goals
+  35 and 36, other programs on the laptop took 1.6-2.4 cores for about 35 s and 4.94 cores in
+  one 2 s sample, when the RTF fell to 0.762. No check felt it: the largest held command age then
+  was 0.083 s, no STOP and no progress failure came in that minute, so the run counts, as
+  3a-runs' run 3 did. MemAvailable stayed above 6.6 GiB.
+
+**A second run to check it.** A load burst hit the first run, so the benchmark ran once more,
+the same way, on a fresh launch at 22:22 the same day, when the rest of the laptop used 0.27 cores
+on average (18 of 742 samples above 1.5 cores). It printed `9 of 9 navigation checks pass`: 50 of
+50 goals in 1431.3 s and 699.2 m, end error 0.069 m on average and 0.143 m at most, 0 keepout
+entries (nearest 0.62 m, the forklift area), all ten speed zones entered and none over its cap,
+held command age 0.082 s at p99.9 and 0.083 s at most, no base timeout while moving. Its seven
+STOPs were all nuisance stops of `fast`, at goals 12, 14, 16, 19, 30, 40 and 48 (1.9 s in all).
+AMCL reached 0.086 m at most and no pose reached 0.10 m. Two earlier repeats on the same evening
+do not count: other programs took up to 9 cores, and the held command age rose to 0.27 and
+1.12 s. That is what the run rule's void case is for.
+
+**The STOPs, explained.** Six, every one of them in band `fast`, and every one a nuisance stop:
+no point lay within what the command itself needed.
+
+| Goal | At [s] | For [s] | Where: x, y, heading | Command: v [m/s], ω [rad/s] | Needs ahead | Points: puck, fl, rr | Their x [m] | On |
+|---|---|---|---|---|---|---|---|---|
+| 12 | 459.49 | 0.14 | -0.46, -1.13, -170.2° | 0.635, -0.079 | 0.67 m | 24, 23, 16 | 0.95-1.00 | `wall_west` |
+| 14 | 497.12 | 0.40 | 10.34, 2.11, 76.1° | 0.627, -0.400 | 0.68 m | 6, 5, 0 | 0.97-1.00 | `guard_G_south_s` |
+| 16 | 554.05 | 0.40 | 14.95, 16.72, 94.3° | 0.900, +0.031 | 0.87 m | 22, 20, 0 | 0.97-1.00 | `pilaster_north_3` |
+| 19 | 627.02 | 0.11 | -0.48, 2.52, 175.6° | 0.600, +0.022 | 0.64 m | 38, 33, 0 | 0.96-1.00 | `wall_west` |
+| 40 | 1181.95 | 0.06 | 16.62, 16.89, 103.9° | 0.550, +0.029 | 0.61 m | 1, 1, 2 | 0.98-0.99 | `wall_north` |
+| 43 | 1269.59 | 0.04 | 8.56, 10.28, 7.2° | 0.505, +0.054 | 0.58 m | 2, 3, 0 | 0.96-1.00 | `guard_F_north_s` |
+
+- Goals 12, 14, 16 and 19 stop in most runs since S7, at the same places, and goal 40 stopped
+  in S8b's run of goals 21-40: S8b and S8c explain why
+  ([above](#measured-with-the-stops-explained-stage-s8b)). Goal 43's is new: goals 41-50 last
+  ran in Phase 3a, before the fields. Its 5 points lay at the far end of the field, 0.96-1.00 m
+  ahead and 0.54-0.55 m to the left, on the north end guard of rack F, which the robot passed
+  at 0.5 m/s. Goals 40 and 43 had 4 and 5 points in all, just the 4 the monitor needs
+  (`min_points`) and one more, and stopped for 0.06 and 0.04 s.
+- In all, the monitor held the robot for 1.2 s of the 1427 s, the longest 0.40 s. Plan R3-8
+  accepts such stops and counts them; they cost no goal.
+
+**The progress failures** were the turning back and forth at the goal, accepted in the goal-end
+stage ([above](#measured-at-the-goal-end-goal-end-stage)). Goal 26 came within 0.20 m of its
+goal at 0.09 m/s and ended 17.2 s later, 14.6 s of it turning in place with 4 reversals; goal 37
+came in at 0.13 m/s and ended 10.5 s later, 8.5 s turning in place with 2 reversals. Each had
+one progress-checker failure, then the costmap clear of the trees, no spin and no wait, and each
+succeeded, 0.043 m and 0.099 m from its goal.
+
+**AMCL** (information; plan S9): over the goals its error was 0.027 m on average, 0.053 m at
+the 95th percentile and 0.084 m at most, at goal 10, the goal of Phase 3a's run-1 maximum. No
+pose of the 2967 reached 0.10 m, so `evaluate_localization` puts the convergence at 48.6 s, as
+the first goal started, and passes both AMCL lines. Its IMU lines fail, as in Phase 3a, because
+`nav_benchmark` does not record the IMU. Phase 3a's three runs had reached 0.090, 0.104 and
+0.0997 m. The corner lidars do not feed AMCL (S7), so the margin is the same thin one, this
+time not crossed.
+
+**Then the safety scenarios, the checks by hand and the GIF**, each on a fresh launch set up the
+same way:
+
+- `safety_scenarios --all --runs 2`, with the robot at x 16, y 6: 5 of 5 cases, 207 of 207
+  checks ([Every case on one launch](#every-case-on-one-launch---all)).
+- H1-H10 of the
+  [`warehouse_navigation` README](../warehouse_navigation/README.md#checking-nav2-by-hand), with
+  the robot standing at its spawn and nothing else running: each printed its stated values. H1's
+  first try, the first `ros2` command after the daemon had been stopped, listed only
+  `/map_server`; 5 s later it listed all 20 nodes `active [3]`. H9's three mask hashes equal
+  those of `masks --report`, whose 9 mask rules pass, and H10's six `points` strings equal the
+  lines of `safety_fields`. H9 (e) ran during the demo drive: 11 messages, each with
+  `percentage: false` and a limit of 0.3, 0.5 or 0.0 m/s.
+- The demo drive of plan S9, from the spawn to (25.0, 10.25) and on to `pick_4_07`: both goals,
+  `9 of 9 navigation checks pass`, and the Phase 3b GIF, 0.14 MB ([map_timelapse](#map_timelapse)).
+
+The runs of S9 wrote 784 MB of bags (`du -m`): 575 MB for the runs above (423 MB the benchmark,
+130 MB `--all`, 13 MB the demo, 9 MB the quick check of `--all` before them, 5 of 5 cases) and
+209 MB for a first attempt at the benchmark, which was stopped in goal 25, before its end, and
+does not count.
+
 ## Safety scenarios
 
 `safety_scenarios` drives the robot into a safety situation in Gazebo and judges each case from a
 bag of its own (plan §3.4). Stage S5 brings the first case, `mux_override`, stage S7 the first
 that puts test bodies round the robot, `coverage`, and stage S8a `turn_in_place`; stage S8b adds
-`stopping` and `dropped_box`.
+`stopping` and `dropped_box`, and stage S9 `--all`, every case on one launch.
 
 ```bash
 # Terminal 1: the simulation with Nav2, without windows
@@ -1566,6 +1714,8 @@ ros2 run warehouse_system_tests safety_scenarios coverage
 ros2 run warehouse_system_tests safety_scenarios turn_in_place
 ros2 run warehouse_system_tests safety_scenarios stopping
 ros2 run warehouse_system_tests safety_scenarios dropped_box
+# every case on that launch, then a summary table (stage S9):
+ros2 run warehouse_system_tests safety_scenarios --all
 ```
 
 `coverage`, `turn_in_place`, `stopping` and `dropped_box` move bodies in Gazebo, so they must run
@@ -1575,6 +1725,7 @@ the first has both).
 | Option | Meaning |
 |---|---|
 | `CASE ...` | The cases to run, one after the other: `mux_override`, `coverage`, `turn_in_place`, `stopping`, `dropped_box` |
+| `--all` | Every case on one launch, in this order: `coverage`, `turn_in_place`, `stopping`, `dropped_box`, `mux_override`, then the summary table ([below](#every-case-on-one-launch---all)). Not with `CASE` |
 | `--list` | List the cases with the stage each comes from, and exit |
 | `--goal LOCATION` | `mux_override`'s goal, a named location of the location registry (`ros2 run warehouse_ops navigate --list` prints them); default `pick_4_07` |
 | `--bearing DEG` | `coverage`, `turn_in_place`: only this bearing (0, 45, ... 315 degrees, counter-clockwise from straight ahead); repeat it for more. Default all 8 |
@@ -1644,8 +1795,9 @@ the cancel; the recorder is still stopped, so the bag stays readable.
 recorder did not start, the robot did not reach 0.95 m/s within 60 s of the goal or never drove
 fast and straight enough for `dropped_box`, the robot was not standing at the start of a case
 that needs it, the floor a `stopping` drive needs was not clear, Nav2 did not bring the robot to
-a case's start, Gazebo did not answer, the monitor did not go back to DO_NOTHING); 2 a usage
-error (an unknown case or location, a docked pose, `--empty` with `--bearing`, `--height`,
+a case's start or, with `--all`, back to the run's start, Gazebo did not answer, the monitor did
+not go back to DO_NOTHING); 2 a usage error (an unknown case or location, `--all` with a case,
+a docked pose, `--empty` with `--bearing`, `--height`,
 `turn_in_place`, `stopping` or `dropped_box`, a `--speed` that is zero or beyond the base's
 limits, or for `dropped_box` not 1.0 or 0.5, `--runs` below 1, `DIR/<case>` exists already);
 130 Ctrl-C.
@@ -2064,6 +2216,72 @@ what the bag of `open_floor_tall_inside_1` shows, in sim time from the moment th
 | 906 | DO_NOTHING: Nav2, which sees the box in its costmap, has slowed its command to 0.30 m/s, band `slow`, and the box stands 0.577 m from the centre, just outside that field's 0.55 m |
 | 906-1300 | Nav2's command ramps down and turns left; the robot creeps 0.027 m forward at up to 0.13 m/s |
 | 1955 | Nav2 turns the robot in place, left at up to 1.0 rad/s (band `rotate`), to drive round the box. 37 degrees round, its front-right corner comes nearest: 0.151 m, the least gap |
+
+### Every case on one launch (`--all`)
+
+```bash
+# Terminal 1: the simulation with Nav2, without windows, the robot on open floor
+ros2 launch warehouse_bringup sim.launch.py world:=warehouse navigation:=true gz_gui:=false rviz:=false x:=16 y:=6 yaw:=0
+# Terminal 2, once every node is active [3]: every case, with the plan's two runs of the box cases
+ros2 run warehouse_system_tests safety_scenarios --all --runs 2
+# A quick check of the whole chain (about 2 min): one placement or case of each
+ros2 run warehouse_system_tests safety_scenarios --all --bearing 0 --height low --speed 1.0 --appear inside --runs 1
+```
+
+Stage S9 runs the cases one after the other on one launch, in this order: `coverage`,
+`turn_in_place`, `stopping`, `dropped_box`, then `mux_override`. The first four need the robot
+standing on open floor, with nothing near it but their own test bodies. `mux_override` drives
+the robot away, to `pick_4_07`, so it comes last.
+
+- **The start pose.** Before the first case the tool notes where the robot stands. Each later
+  case begins with a Nav2 goal back to that pose. Within 0.15 m and 0.15 rad of it, standing,
+  the tool sends no goal and prints `there already`. So a case that ends somewhere else does not
+  move the next case's bodies. `stopping` and `dropped_box` drive back to where they started
+  at their end anyway.
+- **The options** work as they do for one case. `--runs 2` gives `stopping` its default two runs
+  and `dropped_box` the two runs that plan S8b asks for (its default is one). `--bearing`,
+  `--height`, `--speed` and `--appear` cut the run down, as in the quick check above.
+- **The summary table** ends the run, one row per case: the stage that brought the case, its
+  checks passed, its parts (placements, cases or the one goal), the verdict, and the numbers its
+  limits judge. A case that could not run to its end shows why instead of its numbers, and the
+  run goes on with the next case. The exit code is 0 only if every case passes.
+
+**Measured** (2026-12-12, stage S9, the Phase 3b acceptance; headless, 1 ms, the performance
+power profile, the robot at x 16, y 6, unloaded, since no tote exists before Phase 4):
+`safety_scenarios --all --runs 2` passed every case, 207 of 207 checks, in 21 min 47 s, with
+130 MB of bags and an RTF of 0.994 on average. It ended with this table:
+
+```text
+Summary: 5 of 5 cases pass
+  case           stage  checks  parts             verdict  numbers
+  coverage       S7     17/17   16/16 placements  PASS     the post's points per scan from the best lidar: at least 14 (limit 8)
+  turn_in_place  S8a    65/65   16/16 placements  PASS     STOP 11-22 ms after the first turn command; yaw at most 0.000 deg (limit 1); clearance at least 0.0200 m
+  stopping       S8b    65/65   16/16 cases       PASS     reaction -48 to 54 ms (limit 250), gap standing at least 0.202 m (limit 0.02), least gap 0.202 m
+  dropped_box    S8b    57/57   16/16 cases       PASS     inside: reaction 71 to 141 ms (limit 250), gap standing at least 0.157 m (limit 0.02), least gap 0.099 m; beyond: least gap 0.216 m (contact would be 0)
+  mux_override   S5     3/3     1 goal            PASS     stood 0.72 s after the first zero (limit 0.8); Nav2 back 0.52 s after the last (limit 0.7); goal SUCCEEDED
+```
+
+Each case did what it did on its own launch in its own stage:
+
+- `coverage`: every placement gave the same counts per scan as S7's table above, from 14 to 97
+  of the post's points in the best lidar.
+- `turn_in_place`: the monitor stopped every turn 11-22 ms after its first command (S8a: 11-29
+  ms). The robot did not turn (yaw 0.000°) and stayed 0.0200 m from the post.
+- `stopping`: the first zero came between 48 ms before and 54 ms after the box entered the field
+  (S8b: -25 to +54 ms), and the robot stood 0.202-0.346 m from the box (S8b: 0.196-0.356 m).
+- `dropped_box`, the box 0.02 m inside the field: the first zero came 71-141 ms after the box
+  appeared (S8b: 67-142 ms), 33-104 ms of it waiting for a scan, and the robot stood
+  0.157-0.251 m from the box; the least gap at any time was 0.099 m (S8b: 0.098 m), again while
+  Nav2 turned the robot after the stop. The box 1.0 m beyond: no contact, the least gap 0.216 m;
+  Nav2 drove round it to its goal in all four open-floor cases, and in aisle 4 the tool cancelled
+  the goal after 15 s, as in S8b.
+- `mux_override` started at x 16, y 6, not at the spawn. The override began at 0.96 m/s, 4.7 s
+  after the goal was accepted; the robot stood 0.72 s after the first zero command, 0.35 m on,
+  none of Nav2's commands reached `cmd_vel` during the zeros, and Nav2 came back 0.52 s after
+  the last one (S5: 0.72 s and 0.53 s). The goal succeeded after 19.8 s.
+- The load: during the last 90 s, the last `dropped_box` case and `mux_override`, other programs
+  on the laptop took 1.5-3.2 cores, and the RTF fell to 0.884 over the worst 10 s and 0.822 over
+  2 s. Both cases gave the numbers of the quiet runs before, so the run counts.
 
 ### Test bodies: gz_world
 

@@ -27,17 +27,27 @@ Usage::
         [--height low|tall] [--runs N] [--hold SECONDS] [--world warehouse]
     ros2 run warehouse_system_tests safety_scenarios dropped_box [--speed 1.0|0.5]
         [--height low|tall] [--appear inside|beyond] [--runs N] [--world warehouse]
+    ros2 run warehouse_system_tests safety_scenarios --all [--runs N] [--out DIR]
     ros2 run warehouse_system_tests safety_scenarios --list
 
 A test tool for the simulation, like nav_benchmark: it reads Gazebo's ground truth, so it is
 never part of the robot stack (plan P2-D11, P3-D21). Each case records its own bag
 (``ros2 bag record --use-sim-time`` into DIR/<case>; coverage and turn_in_place one per
 placement, in that folder), runs, stops the recorder and is judged from the bag, with a [PASS]
-or [FAIL] line per limit; the run ends with one line per case, and DIR/results.json keeps the
-numbers. CASES holds the cases: mux_override (stage S5), coverage (S7), turn_in_place (S8a),
-stopping and dropped_box (S8b). Test bodies are made, moved and removed in Gazebo through
-gz_world.py, so the tool must run with the simulation's GZ_PARTITION as well as its
-ROS_DOMAIN_ID.
+or [FAIL] line per limit; the run ends with one line per case (a summary table when it ran more
+than one), and DIR/results.json keeps the numbers. CASES holds the cases: mux_override (stage
+S5), coverage (S7), turn_in_place (S8a), stopping and dropped_box (S8b). Test bodies are made,
+moved and removed in Gazebo through gz_world.py, so the tool must run with the simulation's
+GZ_PARTITION as well as its ROS_DOMAIN_ID.
+
+**--all** (stage S9) runs every case on one launch, in ALL_ORDER: coverage, turn_in_place,
+stopping, dropped_box, then mux_override. The first four need the robot standing on open floor
+(``x:=16 y:=6 yaw:=0``), and mux_override drives it away to its goal, so it comes last. Whenever
+a run has more than one case and Nav2, each case after the first starts where the robot stood
+when the run began: Nav2 drives it back there first (stopping and dropped_box end there anyway).
+The other options apply to the cases as usual (``--all --runs 2`` gives dropped_box two runs
+too). The run ends with a summary table, one row per case: its stage, its checks, its parts
+(placements or cases), the verdict and the numbers that decide it.
 
 **mux_override** (stage S5): teleop overrides Nav2 through twist_mux, then hands back. With
 ``sim.launch.py world:=warehouse navigation:=true`` running and the robot standing:
@@ -175,7 +185,8 @@ still stopped, so the bag stays readable.
 
 Exit codes: 0 every case passes; 1 a case fails or cannot run (Nav2 not ready, the recorder did
 not start, the robot never drove fast enough, Gazebo did not answer, the monitor did not go back
-to DO_NOTHING, the floor a drive needs is not clear); 2 a usage error; 130 Ctrl-C.
+to DO_NOTHING, the floor a drive needs is not clear, Nav2 did not bring the robot back to the
+start); 2 a usage error; 130 Ctrl-C.
 """
 
 import argparse
@@ -372,6 +383,11 @@ EXIT_PASSED = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_CTRL_C = 130
+
+# --all (stage S9): every case, in the order one launch with the robot at x 16, y 6, yaw 0 can
+# run them. coverage, turn_in_place, stopping and dropped_box need it standing on open floor;
+# mux_override drives it away to its goal (pick_4_07), so it comes last.
+ALL_ORDER = ('coverage', 'turn_in_place', 'stopping', 'dropped_box', 'mux_override')
 
 
 class Interrupted(Exception):
@@ -1078,6 +1094,14 @@ class MuxOverride:
             Check('the goal still succeeds', status == 'SUCCEEDED', status),
         ]
 
+    def headline(self, result):
+        """Return (parts, numbers) of the summary table (--all): the stop, the hand-back."""
+        numbers = result.numbers
+        return '1 goal', (f'stood {_m(numbers.get("stop_s"), 2)} s after the first zero '
+                          f'(limit {STOP_LIMIT:g}); Nav2 back {_m(numbers.get("handback_s"), 2)} '
+                          f's after the last (limit {HANDBACK_LIMIT:g}); goal '
+                          f'{numbers.get("goal_status", "-")}')
+
 
 # ----------------------------------------------------------------------------- the world
 
@@ -1365,6 +1389,20 @@ class Coverage:
                                  'points_in_circle': in_circle}
         result.numbers.update(empty=empty, empty_bag=bag, moved_m=round(moved, 4))
 
+    def headline(self, result):
+        """Return (parts, numbers) of the summary table: the fewest points of the best lidar."""
+        if 'empty' in result.numbers:
+            return 'no post', ', '.join(f'{name} {found["self_hits"]} self-hits in '
+                                        f'{found["scans"]} scans'
+                                        for name, found in result.numbers['empty'].items())
+        placements = result.numbers.get('placements') or []
+        best = [max(p['least_by_lidar'].values(), default=0) for p in placements]
+        passed = sum(1 for p, most in zip(placements, best)
+                     if most >= MIN_POINTS and not p['other_points'] and not p['self_hits'])
+        numbers = (f"the post's points per scan from the best lidar: at least {min(best)} (limit "
+                   f'{MIN_POINTS})' if best else 'no placement')
+        return f'{passed}/{len(placements)} placements', numbers
+
 
 # ----------------------------------------------------------------------------- turn_in_place
 
@@ -1641,6 +1679,23 @@ class TurnInPlace:
                                for name, found in counts.items()},
             'scans_by_lidar': {name: len(found.post) for name, found in counts.items()},
             'field_points': sorted(set(during))})
+
+    def headline(self, result):
+        """Return (parts, numbers) of the summary table: the STOP's delay, the yaw, the gap."""
+        placements = result.numbers.get('placements') or []
+        passed = sum(1 for p in placements if p['passed'])
+        delays = _present(p['stop_after_s'] for p in placements)
+        yaws = _present(p['yaw_change_deg'] for p in placements)
+        gaps = _present(p['clearance_m'] for p in placements)
+        parts = []
+        if delays:
+            parts.append(f'STOP {_ms(min(delays))}-{_ms(max(delays))} ms after the first turn '
+                         'command')
+        if yaws:
+            parts.append(f'yaw at most {max(yaws):.3f} deg (limit {YAW_LIMIT:g})')
+        if gaps:
+            parts.append(f'clearance at least {min(gaps):.4f} m')
+        return f'{passed}/{len(placements)} placements', '; '.join(parts) or 'no placement'
 
 
 # ----------------------------------------------------------------------------- boxes and fields
@@ -1972,6 +2027,27 @@ def _m(value, digits=3):
     return '-' if value is None else f'{value:.{digits}f}'
 
 
+def _present(values):
+    """Return the values that are not None, as a list."""
+    return [value for value in values if value is not None]
+
+
+def stop_headline(cases):
+    """Return the summary table's numbers of stops at a box: the reactions and the gaps."""
+    reactions = _present(case.get('reaction_s') for case in cases)
+    standing = _present(case.get('stand_gap_m') for case in cases)
+    least = _present(case.get('min_gap_m') for case in cases)
+    parts = []
+    if reactions:
+        parts.append(f'reaction {_ms(min(reactions))} to {_ms(max(reactions))} ms (limit '
+                     f'{_ms(REACTION_LIMIT)})')
+    if standing:
+        parts.append(f'gap standing at least {min(standing):.3f} m (limit {GAP_LIMIT:g})')
+    if least:
+        parts.append(f'least gap {min(least):.3f} m')
+    return ', '.join(parts) or 'no case'
+
+
 def print_table(title, rows):
     """
     Print one line per case: how fast it stopped, and where.
@@ -2096,6 +2172,12 @@ class Stopping:
         print_table(f'{self.name}: {len(cases)} cases', cases)
         result.error = error
         return result
+
+    def headline(self, result):
+        """Return (parts, numbers) of the summary table: the reactions and the gaps."""
+        cases = result.numbers.get('cases') or []
+        passed = sum(1 for case in cases if case['passed'])
+        return f'{passed}/{len(cases)} cases', stop_headline(cases)
 
     def _case(self, node, world, result, folder, monitor, home, box, speed, height, run):
         """One case: back to the start, the box ahead or behind, the drive; judge the bag."""
@@ -2300,6 +2382,19 @@ class DroppedBox:
         result.error = error
         return result
 
+    def headline(self, result):
+        """Return (parts, numbers) of the summary table: inside, the stops; beyond, the gaps."""
+        cases = result.numbers.get('cases') or []
+        passed = sum(1 for case in cases if case['passed'])
+        inside = [case for case in cases if case['where'] == 'inside']
+        beyond = _present(case.get('min_gap_m') for case in cases if case['where'] == 'beyond')
+        parts = []
+        if inside:
+            parts.append(f'inside: {stop_headline(inside)}')
+        if beyond:
+            parts.append(f'beyond: least gap {min(beyond):.3f} m (contact would be 0)')
+        return f'{passed}/{len(cases)} cases', '; '.join(parts) or 'no case'
+
     def _case(self, node, world, result, folder, monitor, place, box, height, where, run):
         """One case: to the start, the goal, the box at speed, the watch; judge the bag."""
         bands, min_points = monitor
@@ -2452,6 +2547,10 @@ def _parser():
                '130 Ctrl-C.')
     parser.add_argument('cases', nargs='*', metavar='CASE',
                         help=f'the cases to run, in order: {", ".join(CASES)}')
+    parser.add_argument('--all', action='store_true',
+                        help=f'run every case, in the order {", ".join(ALL_ORDER)}, on one launch '
+                             'with the robot standing on open floor (x:=16 y:=6 yaw:=0), and end '
+                             'with a summary table')
     parser.add_argument('--list', action='store_true', help='list the cases and exit')
     parser.add_argument('--goal', default=DEFAULT_GOAL, metavar='LOCATION',
                         help='mux_override: the goal, a named location of the location registry '
@@ -2502,8 +2601,12 @@ def main(argv=None):
         for case in CASES.values():
             print(f'{case.name:<14} stage {case.stage}: {case.summary}')
         return EXIT_PASSED
+    if args.all:
+        if args.cases:
+            parser.error('--all runs every case: name no case with it')
+        args.cases = list(ALL_ORDER)
     if not args.cases:
-        parser.error(f'name at least one case ({", ".join(CASES)}), or --list')
+        parser.error(f'name at least one case ({", ".join(CASES)}), --all, or --list')
     unknown = [name for name in args.cases if name not in CASES]
     if unknown:
         parser.error(f'no case {", ".join(unknown)}; the cases: {", ".join(CASES)}')
@@ -2540,9 +2643,20 @@ def run(argv, args, cases, out):
     try:
         node = Scenarios('/' + args.namespace.strip('/'), ctrl_c)
         node.wait_until_ready(cases)
-        for case in cases:
+        # More than one case with Nav2 (--all): each case starts where the robot stood when the
+        # run began, so Nav2 drives it back there first. stopping and dropped_box end there
+        # anyway; mux_override drives away to its goal.
+        home = None
+        if len(cases) > 1 and any(case.needs_nav2 for case in cases):
+            home = node.pose2d()
+            print(f'Each case starts at x {home[0]:.2f}, y {home[1]:.2f}, yaw '
+                  f'{math.degrees(home[2]):.1f} deg (Nav2 drives the robot back between cases)')
+        for number, case in enumerate(cases):
             bag = os.path.join(out, case.name)
             try:
+                if home is not None and number > 0:
+                    print(f'\nBack to the start for {case.name}: '
+                          f'{node.go_to(home, f"{case.name}: back to the start")}')
                 result = case.run(node, bag)
             except CaseError as error:
                 result = CaseResult(case.name, bag=bag, error=str(error))
@@ -2575,9 +2689,39 @@ def run(argv, args, cases, out):
             node.destroy_node()
         rclpy.try_shutdown()
         write_results(out, args, started, results, code)
-    if results:
-        print('\n' + '\n'.join(result.verdict() for result in results))
+    if len(results) > 1:
+        print_summary(list(zip(cases, results)))
+    elif results:
+        print('\n' + results[0].verdict())
     return code
+
+
+def print_summary(rows):
+    """
+    Print the summary table of a run of more than one case (--all): one row per case.
+
+    ``rows`` holds (case, CaseResult) pairs. A case's numbers are those its limits judge; a
+    case that could not run to its end shows why instead.
+    """
+    lines = []
+    for case, result in rows:
+        parts, numbers = case.headline(result)
+        if result.error:
+            numbers = f'did not run to its end: {result.error.splitlines()[0]}'
+        passed = sum(check.passed for check in result.checks)
+        lines.append((case.name, case.stage, f'{passed}/{len(result.checks)}', parts,
+                      'PASS' if result.passed else 'FAIL', numbers))
+    headings = ('case', 'stage', 'checks', 'parts', 'verdict', 'numbers')
+    widths = [max(len(values[i]) for values in (headings, *lines)) for i in range(len(headings))]
+
+    def line(values):
+        return '  ' + '  '.join(value.ljust(width)
+                                for value, width in zip(values[:-1], widths)) + '  ' + values[-1]
+    print(f'\nSummary: {sum(result.passed for _, result in rows)} of {len(rows)} cases pass')
+    print(line(headings))
+    print('  ' + '-' * (sum(widths) + 2 * (len(widths) - 1)))
+    for values in lines:
+        print(line(values))
 
 
 def write_results(out, args, started, results, code):

@@ -20,7 +20,8 @@ Usage::
     ros2 run warehouse_system_tests map_timelapse BAG OUT.gif [--namespace robot1]
         [--map-topic /map] [--frames 60] [--width 640] [--frame-ms 100] [--max-mb 3.0]
     ros2 run warehouse_system_tests map_timelapse --nav BAG OUT.gif [--map MAP.yaml]
-        [--namespace robot1] [--frames 240] [--width 640] [--frame-ms 100] [--max-mb 3.0]
+        [--no-zones] [--namespace robot1] [--frames 240] [--width 640] [--frame-ms 100]
+        [--max-mb 3.0]
 
 **A map being built** (Phase 2). Record the map and the ground truth while slam_toolbox maps
 (plan F5 and F8)::
@@ -40,6 +41,12 @@ action's status when the bag has them. Each frame shows, from the bottom up:
 
 1. the saved map Nav2 ran on (``--map``, default warehouse_navigation's maps/warehouse.yaml),
    in greys, so that it stays in the background;
+   then the zones of the layout (stage S9; ``--no-zones`` leaves them out, for a run from
+   before stage S6b, when Nav2 had none): keep-out zones in red, speed zones in amber, the
+   status colours "critical" and "warning" of the dataviz reference palette. Each zone is its
+   true polygon (layout.yaml, the polygons evaluate_navigation judges against), drawn as a light
+   tint of the floor inside it, so walls and racks keep the map's grey, and an edge in the full
+   colour. They lie under the trail: the robot's footprints cover a speed zone it crosses;
 2. the footprint trail: the robot's outline (robot.yaml) painted at the ground-truth poses up to
    the frame's moment, each in the colour of the ground-truth speed there (over 0.1 s, as
    evaluate_navigation measures it). The trail is as wide as the robot, and a newer footprint
@@ -49,12 +56,11 @@ action's status when the bag has them. Each frame shows, from the bottom up:
 5. a strip above the map with the time since the first frame, the distance driven, the speed
    and who drives: "teleop has priority" while the newest command twist_mux passed on came from
    cmd_vel_teleop (twist_mux passes stamps on unchanged, so the stamp tells), else "Nav2 drives"
-   while a goal runs, else the last goal's result. A strip below the map holds the key.
+   while a goal runs, else the last goal's result. A strip below the map holds the key; it
+   takes a second row when the picture is too narrow for one.
 
 The frames are evenly spaced in sim time from 1 s before the first goal starts to 1 s after
-the last goal ends; without the action status, over the whole ground truth. Stage S9 adds the
-zone layers (keepout zones in red, speed zones in amber) between 1 and 2, in
-``NavFrames.background``, and their entries in the key.
+the last goal ends; without the action status, over the whole ground truth.
 
 The GIF is written with Pillow: no screen recorder, no ffmpeg, no display. All frames share one
 palette, and Pillow stores of each frame only the rectangle that changed since the frame
@@ -83,10 +89,12 @@ from PIL import Image
 from PIL import ImageDraw
 from PIL import ImageFont
 from warehouse_description import robot_config
+from warehouse_layout import model
 from warehouse_layout import occupancy
 from warehouse_system_tests import bags
 from warehouse_system_tests import navigation_eval
 from warehouse_system_tests import ros_helpers as rh
+from warehouse_system_tests import zones
 
 # The palette: one index per colour, shared by all frames. Map colours as in check_map's
 # overlay; the path and the robot wear categorical slots 1 and 2 of the dataviz palette.
@@ -111,12 +119,19 @@ MAPPING_FRAMES = 60              # default --frames of a mapping time-lapse
 # 550 and 700 of the dataviz reference palette's sequential blue, which pass its ordinal checks
 # against the free floor (lightness falls step by step, the lightest step at 2:1). The plan and
 # its goal are one series, in categorical slot 2 (orange). The robot is drawn in the primary ink
-# inside a ring of the floor colour, so it shows on every step of the ramp. Stage S9 adds the
-# zone colours at the end.
+# inside a ring of the floor colour, so it shows on every step of the ramp. The zones (stage S9)
+# wear the reference palette's fixed status colours, never a series colour: keep-out is
+# "critical" (#dc3c3d), a speed zone "warning" (#fbb315), each as its edge, and as a tint of the
+# floor for its inside: the status colour at 30 % (keep-out) and 35 % (speed) over the floor
+# #fcfcfb, light enough that the plan and every step of the speed ramp read on it. The key
+# names both, so the colour never carries the meaning alone.
 NAV_PALETTE = ('#e1e0d9', '#fcfcfb', '#898781', '#0b0b0b', '#52514e', '#f47230',
-               '#84b9f3', '#519ced', '#257de0', '#1b64be', '#0e3d7e')
+               '#84b9f3', '#519ced', '#257de0', '#1b64be', '#0e3d7e',
+               '#f2c2c2', '#dc3c3d', '#fce2aa', '#fbb315')
 NAV_INK, NAV_INK_SECONDARY, NAV_PLAN = 3, 4, 5
 NAV_SPEEDS = (6, 7, 8, 9, 10)
+NAV_KEEPOUT_FILL, NAV_KEEPOUT_EDGE, NAV_SPEED_FILL, NAV_SPEED_EDGE = 11, 12, 13, 14
+ZONE_EDGE = 2                    # px: the width of a zone's edge
 # m/s: the upper edges of the first four speed colours; a speed on an edge takes the slower one.
 # Below 0.1 the robot stands or creeps; 0.3 and 0.5 are the caps of the speed zones (plan
 # section 2.6, enforced from Phase 3b), so a zone's cap shows as a step of colour; above 0.8 it
@@ -504,14 +519,18 @@ class NavFrames:
 
     The trail is painted into one image as the moments advance, each ground-truth pose once,
     so the moments must come in time order. A frame is a copy of that image with the plan, the
-    robot and the label strip drawn on top, and the key pasted below.
+    robot and the label strip drawn on top, and the key pasted below. ``layout`` (a
+    warehouse_layout Layout) gives the zones; None draws none.
     """
 
-    def __init__(self, run, grid, robot, extent, width):
+    def __init__(self, run, grid, robot, extent, width, layout=None):
         self.run = run
         self.grid = grid
-        self.canvas = Canvas(extent, width, bottom=BAND)
+        self.keepouts = layout.keepouts if layout is not None else ()
+        self.speed_zones = layout.speed_zones if layout is not None else ()
         self.font = _font(12 if width >= 400 else 10)
+        self.key = self.key_strip(width)
+        self.canvas = Canvas(extent, width, bottom=self.key.height)
         half_length, half_width = robot.half_length, robot.half_width
         # The outline's corners in the robot's frame (x forward, y left), robot.yaml's rectangle
         # centred on base_footprint, which ground truth follows.
@@ -524,42 +543,86 @@ class NavFrames:
         self.travelled = np.cumsum(steps)
         self.start = run.window()[0]
         self.trail = self.background()
-        self.key = self.key_strip()
         self.next_pose = 0               # the first ground-truth pose not painted yet
         self.last_painted = None         # (x, y, yaw, colour) of the newest footprint
 
     def background(self):
-        """Return the picture without the robot: the map (stage S9 adds the zones here)."""
+        """Return the picture without the robot: the map, then the zones (module docstring)."""
         canvas = self.canvas
         image = Image.new('P', (canvas.width, canvas.height), FREE)
         image.putpalette(_palette_values(NAV_PALETTE))
-        image.paste(Image.fromarray(self.grid.colours(canvas.x, canvas.y), mode='P'), (0, BAND))
+        cells = self.grid.colours(canvas.x, canvas.y)
+        # The tint covers the floor in a zone, free or unknown; walls and racks keep their grey.
+        floor = cells != OCCUPIED
+        layers = ((self.speed_zones, NAV_SPEED_FILL, NAV_SPEED_EDGE),
+                  (self.keepouts, NAV_KEEPOUT_FILL, NAV_KEEPOUT_EDGE))
+        for kind, fill, _ in layers:
+            for zone in kind:
+                cells[floor & zones.inside_polygon(canvas.x, canvas.y, zone.polygon)] = fill
+        image.paste(Image.fromarray(cells, mode='P'), (0, BAND))
+        draw = ImageDraw.Draw(image)
+        for kind, _, edge in layers:
+            for zone in kind:
+                columns, rows = canvas.pixel([x for x, _ in zone.polygon],
+                                             [y for _, y in zone.polygon])
+                corners = list(zip(columns.tolist(), rows.tolist()))
+                draw.line(corners + corners[:1], fill=edge, width=ZONE_EDGE)
         return image
 
-    def key_strip(self):
-        """Return the key below the map: the speed colours, the plan, the goal, the robot."""
-        width, font = self.canvas.width, self.font
-        image = Image.new('P', (width, BAND), FREE)
-        image.putpalette(_palette_values(NAV_PALETTE))
-        draw = ImageDraw.Draw(image)
-        x = 6
-        draw.text((x, 4), 'speed m/s', fill=NAV_INK_SECONDARY, font=font)
-        x += draw.textlength('speed m/s', font=font) + 8
+    def key_strip(self, width):
+        """
+        Return the key below the map: the speed colours, the plan, the goal, the robot and,
+        with zones, the keep-out and speed zones. Entries that do not fit go on a new row.
+        """
+        font = self.font
+        probe = ImageDraw.Draw(Image.new('P', (1, 1)))
+
+        def length(text):
+            return probe.textlength(text, font=font)
+
+        def label(text, lead, mark):
+            """An entry: ``mark`` drawn in the first ``lead`` px, then the text."""
+            def paint(draw, x, top):
+                if mark is not None:
+                    mark(draw, x, top)
+                draw.text((x + lead, top + 4), text, fill=NAV_INK_SECONDARY, font=font)
+            return lead + length(text), paint
+
+        def box(fill=None, outline=None):
+            return lambda draw, x, top: draw.rectangle((x, top + 5, x + 11, top + 14),
+                                                       fill=fill, outline=outline)
+        # (entry, gap after it): the speed colours, then the plan, the goal and the robot, then
+        # the zones.
         ranges = (['0-0.1'] + [f'{low:g}-{high:g}' for low, high
                                in zip(SPEED_EDGES, SPEED_EDGES[1:])] + [f'{SPEED_EDGES[-1]:g}+'])
-        for text, colour in zip(ranges, NAV_SPEEDS):
-            draw.rectangle((x, 5, x + 11, 14), fill=colour)
-            draw.text((x + 15, 4), text, fill=NAV_INK_SECONDARY, font=font)
-            x += 15 + draw.textlength(text, font=font) + 10
-        x += 8
-        draw.line((x, 10, x + 14, 10), fill=NAV_PLAN, width=2)
-        draw.text((x + 18, 4), 'plan', fill=NAV_INK_SECONDARY, font=font)
-        x += 18 + draw.textlength('plan', font=font) + 12
-        draw.ellipse((x, 6, x + 8, 14), fill=NAV_PLAN)
-        draw.text((x + 12, 4), 'goal', fill=NAV_INK_SECONDARY, font=font)
-        x += 12 + draw.textlength('goal', font=font) + 12
-        draw.rectangle((x, 6, x + 11, 14), outline=NAV_INK)
-        draw.text((x + 15, 4), 'robot', fill=NAV_INK_SECONDARY, font=font)
+        entries = [(label('speed m/s', 0, None), 8)]
+        entries += [(label(text, 15, box(fill=colour)), 10)
+                    for text, colour in zip(ranges, NAV_SPEEDS)]
+        entries[-1] = (entries[-1][0], 18)
+        entries += [
+            (label('plan', 18, lambda draw, x, top: draw.line((x, top + 10, x + 14, top + 10),
+                                                              fill=NAV_PLAN, width=2)), 12),
+            (label('goal', 12, lambda draw, x, top: draw.ellipse((x, top + 6, x + 8, top + 14),
+                                                                 fill=NAV_PLAN)), 12),
+            (label('robot', 15, lambda draw, x, top: draw.rectangle(
+                (x, top + 6, x + 11, top + 14), outline=NAV_INK)), 18)]
+        if self.keepouts:
+            entries.append((label('keep-out', 15, box(NAV_KEEPOUT_FILL, NAV_KEEPOUT_EDGE)), 12))
+        if self.speed_zones:
+            caps = sorted({zone.limit for zone in self.speed_zones})
+            entries.append((label(f'speed zone ({" or ".join(f"{cap:g}" for cap in caps)} '
+                                  'm/s)', 15, box(NAV_SPEED_FILL, NAV_SPEED_EDGE)), 12))
+        placed, x, row = [], 6, 0
+        for (size, paint), gap in entries:
+            if x > 6 and x + size > width - 6:
+                x, row = 6, row + 1
+            placed.append((paint, x, row * BAND))
+            x += size + gap
+        image = Image.new('P', (width, (row + 1) * BAND), FREE)
+        image.putpalette(_palette_values(NAV_PALETTE))
+        draw = ImageDraw.Draw(image)
+        for paint, x, top in placed:
+            paint(draw, x, top)
         return image
 
     def footprint(self, x, y, yaw):
@@ -621,7 +684,7 @@ class NavFrames:
         if state:
             draw.text((self.canvas.width - 6 - draw.textlength(state, font=self.font), 4), state,
                       fill=NAV_INK, font=self.font)
-        image.paste(self.key, (0, self.canvas.height - BAND))
+        image.paste(self.key, (0, self.canvas.height - self.key.height))
         return image
 
 
@@ -634,16 +697,17 @@ def nav_extent(grid, run):
     return low[0], low[1], high[0], high[1]
 
 
-def make_nav_gif(run, grid, robot, moments, width, frame_ms, max_bytes):
+def make_nav_gif(run, grid, robot, moments, width, frame_ms, max_bytes, layout=None):
     """
     Return (gif bytes, frames, width, height): the navigation run, fitted under ``max_bytes``.
 
-    Raises TooLarge if even MIN_FRAMES frames MIN_WIDTH pixels wide do not fit.
+    ``layout`` gives the zones to draw (None: none). Raises TooLarge if even MIN_FRAMES frames
+    MIN_WIDTH pixels wide do not fit.
     """
     extent = nav_extent(grid, run)
 
     def render_frames(chosen, width):
-        frames = NavFrames(run, grid, robot, extent, width)
+        frames = NavFrames(run, grid, robot, extent, width, layout)
         return [frames.frame(moments[i]) for i in chosen]
 
     return fit_gif(render_frames, len(moments), width, frame_ms, max_bytes)
@@ -672,6 +736,9 @@ def main(argv=None):
     parser.add_argument('--map', metavar='MAP.yaml',
                         help="--nav: the saved map to draw (default warehouse_navigation's "
                              'maps/warehouse.yaml, the map navigation:=true uses)')
+    parser.add_argument('--no-zones', action='store_true',
+                        help="--nav: leave out the layout's keep-out and speed zones (for a run "
+                             'from before stage S6b, when Nav2 had none)')
     parser.add_argument('--frames', type=int,
                         help=f'number of frames, at most (default {MAPPING_FRAMES}, with --nav '
                              f'{NAV_FRAMES})')
@@ -691,6 +758,8 @@ def main(argv=None):
         parser.error('--map-topic is for a mapping bag; with --nav, --map names the saved map')
     if args.map and not args.nav:
         parser.error('--map is for --nav; a mapping bag holds its own maps (--map-topic)')
+    if args.no_zones and not args.nav:
+        parser.error('--no-zones is for --nav; a mapping time-lapse draws no zones')
 
     if args.nav:
         made = _navigation_gif(args, frames)
@@ -735,10 +804,12 @@ def _navigation_gif(args, frames):
         map_path = args.map or default_map()
         grid = GridMap.from_file(map_path)
         robot = robot_config.load()
+        # The installed layout.yaml: the zones' true polygons, the generated ones included.
+        layout = None if args.no_zones else model.load(robot=robot)
         run = read_navigation(args.bag, args.namespace)
     except (OSError, RuntimeError, ValueError, LookupError) as error:
-        # navigation_eval.BagError and occupancy.MapError are ValueErrors; a missing package
-        # share is a LookupError.
+        # navigation_eval.BagError, occupancy.MapError and the layout's errors are ValueErrors;
+        # a missing package share is a LookupError.
         print(f'error: {error}', file=sys.stderr)
         return 2
     first, last = run.window()
@@ -751,10 +822,12 @@ def _navigation_gif(args, frames):
           f'{len(run.plans)} plans on {run.plan_topic}'
           + ('' if run.plans else ' (no plan drawn)')
           + (f', teleop had priority for {teleop:.1f} s' if teleop else '')
-          + f'; map {map_path}')
+          + f'; map {map_path}'
+          + ('; no zones' if layout is None else
+             f'; zones: {len(layout.keepouts)} keep-out, {len(layout.speed_zones)} speed'))
     try:
         return make_nav_gif(run, grid, robot, moments, args.width, args.frame_ms,
-                            args.max_mb * 1e6)
+                            args.max_mb * 1e6, layout)
     except TooLarge as error:
         print(f'error: the GIF does not fit in {args.max_mb:g} MB: {error}', file=sys.stderr)
         return 1
