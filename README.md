@@ -8,8 +8,8 @@ A simulated warehouse in which autonomous mobile robots (AMRs) will fulfil order
 themselves, scan inventory and work as a fleet. It is being built with ROS 2 Jazzy, Nav2 and
 Gazebo Harmonic, one phase at a time, and each phase will end with a recorded demo.
 
-> **Status:** Phases 1, 2 and 3a (Nav2 navigation) are done, and Phase 3b (zones and safety)
-> has met its acceptance; its review and tag are next. Our own robot drives itself with Nav2 to
+> **Status:** Phases 1, 2, 3a (Nav2 navigation) and 3b (zones and safety) are done; Phase 4a
+> (the task executor) is next. Our own robot drives itself with Nav2 to
 > goal poses and named locations in a warehouse generated from one layout file, localized by
 > AMCL on a map it made with slam_toolbox. It plans round six keep-out zones, slows to 0.3 or
 > 0.5 m/s in ten speed zones, and stops for what is in its way on every side, seen by the lidar
@@ -20,7 +20,7 @@ Gazebo Harmonic, one phase at a time, and each phase will end with a recorded de
 
 | Milestone | Planned deliverables | Status |
 |---|---|---|
-| M0 Foundation (Phase 0) | CI green on a one-package repo, lint gates, GUI and headless dev containers, protected `main` | done (CI and lint gates removed on 2026-11-07, [ADR-008](docs/decisions/ADR-008-develop-on-main-without-automated-tests.md)) |
+| M0 Foundation (Phase 0) | CI green on a one-package repo, lint gates, GUI and headless dev containers, protected `main` | done (CI and lint gates removed on 2026-11-07, [ADR-008](docs/decisions/ADR-008-develop-on-main-without-automated-tests.md); the `main` ruleset disabled the same day, [Branch protection](docs/PROJECT_STATUS.md#branch-protection-ruleset-protect-main)) |
 | M1 Core AMR (Phases 1-6, v1.0.0) | A custom tote-carrying AMR that fulfils a stream of orders in a generated warehouse, respects keepout and speed zones, docks to recharge on its own and logs KPIs. Operators submit orders and watch the live map in our Flask dashboard | in progress |
 | M2 Perception (Phases 7-8, v2.0.0) | Docking on a detected ArUco tag. An inventory patrol that reads tote tags with the side cameras, keeps inventory state and flags discrepancies in RViz and the dashboard | planned |
 | M3 Fleet (Phases 9-12, v3.0.0) | 3 identical robots, greedy then auction allocation, aisle traffic control, fleet and traffic views in the dashboard, and the final showcase | planned |

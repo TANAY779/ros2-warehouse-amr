@@ -6,7 +6,9 @@
   pull requests, no automated tests, lint checks or CI
   ([ADR-008](docs/decisions/ADR-008-develop-on-main-without-automated-tests.md)). Commit working
   steps: whatever is pushed is on `main`. To undo a commit that is already pushed, use
-  `git revert <commit>`; never rewrite `main`'s history (force-pushes are blocked).
+  `git revert <commit>`; never rewrite `main`'s history. Nothing on GitHub enforces this: the
+  "Protect main" ruleset is disabled
+  ([Branch protection](docs/PROJECT_STATUS.md#branch-protection-ruleset-protect-main)).
 - **Check a change by building and running it** ([below](#build-and-run)) before you commit.
 - **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/), with
   the package as the scope:

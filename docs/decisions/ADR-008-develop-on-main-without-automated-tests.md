@@ -58,6 +58,10 @@ building it and running the system.
 - The GitHub ruleset "Protect main" keeps blocking force-pushes and the deletion of `main`. The
   owner removes its "Require a pull request before merging" rule on GitHub (Settings → Rules →
   Rulesets → Protect main); until then GitHub refuses a direct push to `main`.
+  - **Update 2026-12-13:** the ruleset's enforcement has been Disabled since 2026-11-07, with
+    its three rules unchanged, so it enforces nothing: direct pushes to `main` work, and GitHub
+    would not refuse a force-push to `main` or its deletion either (PROJECT_STATUS.md,
+    [Branch protection](../PROJECT_STATUS.md#branch-protection-ruleset-protect-main)).
 - **How a change is checked:** build the workspace (`colcon build --symlink-install`), run what
   changed (`ros2 launch warehouse_bringup sim.launch.py`, with `headless:=true`, `hardware:=mock`
   or `world:=warehouse` as needed) and measure it: the commands in

@@ -3,7 +3,7 @@
 <package format="3">
   <name>warehouse_navigation</name>
   <version>0.1.0</version>
-  <description>Localization and navigation of the warehouse AMR: the robot_localization EKF (Phase 1), mapping with slam_toolbox, AMCL on the saved map (Phase 2), Nav2 (Phase 3).</description>
+  <description>Localization and navigation of the warehouse AMR: the robot_localization EKF (Phase 1), mapping with slam_toolbox, AMCL on the saved map (Phase 2), Nav2 (Phase 3a), and the keep-out and speed zones (Phase 3b): the keepout and speed masks that warehouse_layout generates, the mask and filter info servers that give them to Nav2's costmap filters, and speed_limit_guard, which passes the speed filter's limit on to the controller and never a value that is no zone's limit.</description>
   <maintainer email="tanay.baisware@gmail.com">Tanay Baisware</maintainer>
   <license>Apache-2.0</license>
   <url type="repository">https://github.com/TANAY779/ros2-warehouse-amr</url>

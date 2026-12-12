@@ -1,12 +1,12 @@
 # Phase 3b report: zones, safety fields and revision C
 
 - **Milestone:** M1 Core AMR (Phases 1-6; Phase 3b is the second of the two parts of Phase 3)
-- **Dates:** 2026-11-12 (plan), 2026-12-06 to 2026-12-12 (stages S6a to S10); the review, the
-  demo and the tag follow in stage S11
+- **Dates:** 2026-11-12 (plan), 2026-12-06 to 2026-12-12 (stages S6a to S10), 2026-12-13
+  (review, demo and tag, stage S11)
 - **Branch / tag:** committed straight to `main`, one commit per checked stage
   ([ADR-008](../decisions/ADR-008-develop-on-main-without-automated-tests.md)), from d60ce07 to
-  f9d160c, then this report's commit; the tag `phase-3b` does not exist yet: it goes on the commit
-  that closes the review (S11)
+  f9d160c, then this report's commit and the review's fixes (stage S11, 2026-12-13); tag
+  `phase-3b` on the commit that closed the review
 - **Result:** the robot keeps to the warehouse's rules and stops for what is in its way, on every
   side. Nav2 plans round six keep-out zones and slows to 0.3 or 0.5 m/s in ten speed zones, from
   masks generated from `layout.yaml`. Two low corner lidars (robot revision C) see what passes
@@ -1309,8 +1309,10 @@ ground truth).
 
 ## What comes next
 
-- **Phase 3b's review, demo and tag (S11).** An independent review of everything since Phase 3a's
-  tag, a clean build from a fresh clone, a demo drive, then the tag `phase-3b`.
+- **Phase 3b's review, demo and tag (S11, done 2026-12-13).** An independent review of everything
+  since Phase 3a's tag (one medium finding, fixed; the low ones are listed in the
+  [log](../PROJECT_STATUS.md#ideas-and-decisions-log), 2026-12-13), a clean build from a fresh
+  clone, a demo (zones, a teleop override, a dropped box), then the tag `phase-3b`.
 - **`drop_pack_1`, for the owner.** The drive from `pick_1_01` to `drop_pack_1`
   ([problem 8](#8-drop_pack_1-still-open)) is still open. The choices: drive it again with today's
   fields and measure; fields that follow the swept outline (option (f)); a staging pose before the
